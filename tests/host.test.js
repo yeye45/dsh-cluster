@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
+import { apply } from '../lib/index.js';
+
+test('DSH host enforces the split flow and routes through real activation contracts', { timeout: 5000 }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-cluster-host-'));
+  const effects = [];
+  t.after(() => {
+    for (const dispose of effects.reverse()) dispose?.();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const agents = new Map();
+  const handlers = new Map();
+  const registrations = new Map();
+  const routes = new Map();
+  const masks = new Map();
+  const nativeNames = ['pwsh', 'write', 'browser_eval', 'subagent', 'send_message', 'read', 'ask_user_question'];
+  const starts = [];
+  const messages = [];
+  const planActivated = Promise.withResolvers();
+  const nextInstruction = Promise.withResolvers();
+  const workerFinished = Promise.withResolvers();
+  let guard;
+  let roleSection;
+
+  function addAgent(id, header, source = 'startup') {
+    const agent = {
+      id,
+      session: { id, header },
+      ctx: {
+        tools: {
+          restrict({ deny }) {
+            masks.set(id, deny);
+            return () => masks.delete(id);
+          },
+        },
+      },
+    };
+    agents.set(id, agent);
+    for (const handler of handlers.get('agent/created') || []) handler({ agent, source });
+    return agent;
+  }
+
+  const main = addAgent('main', {});
+  const observer = addAgent('other-session', {});
+  const subagents = {
+    async startActivation(spec) {
+      const role = spec.label.slice('cluster:'.length);
+      const child = addAgent(spec.childId, { parentSession: spec.parent.id, origin: 'subagent' });
+      starts.push({
+        spec,
+        child,
+        firstPrompt: roleSection.text({ agent: child }),
+        blocked: guard({ name: 'subagent', agent: child }),
+        admitted: registrations.get(role === 'plan' ? 'cluster_inbox_pull' : 'cluster_report').when({ agent: child }),
+      });
+      if (role === 'plan') planActivated.resolve(child);
+      return {
+        childId: child.id,
+        result: role === 'worker' ? workerFinished.promise : Promise.resolve({ stopReason: 'completed', output: [] }),
+      };
+    },
+    async sendMessage(sender, target, blocks, options) {
+      messages.push({ sender, target, blocks, options });
+      nextInstruction.resolve();
+    },
+    interrupt() {},
+  };
+  const ctx = {
+    get: name => name === 'subagents' ? subagents : undefined,
+    on(name, listener) {
+      if (!handlers.has(name)) handlers.set(name, new Set());
+      handlers.get(name).add(listener);
+      return () => handlers.get(name).delete(listener);
+    },
+    effect(factory) { effects.push(factory()); },
+    agents: { list: () => [...agents.values()], get: id => agents.get(id) },
+    systemPrompt: { section: section => { roleSection = section; } },
+    commands: { register() {} },
+    webServer: { register: route => { routes.set(route.path, route); } },
+    tools: {
+      guard(handler) { guard = handler; return () => {}; },
+      view: () => ({ restrictableNames: new Set([...nativeNames, ...registrations.keys()]) }),
+      register(tool, { when }) { registrations.set(tool.name, { tool, when }); },
+    },
+  };
+  apply(ctx, { homeDir: home, dshHome: home });
+
+  function api(body) {
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), {
+      method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    return new Promise(resolve => routes.get('/api/dsh-cluster').handler(req, {
+      writeHead(status) { assert.equal(status, 200); },
+      end(raw) { resolve(JSON.parse(raw)); },
+    }));
+  }
+  const invoke = (agent, name, args) => registrations.get(name).tool.execute(args, { agent, name });
+  assert.equal(registrations.get('cluster_send_plan').when({ agent: main }), false);
+  assert.equal((await api({ op: 'enable', sessionId: main.id })).ok, true);
+  assert.equal(registrations.get('cluster_send_plan').when({ agent: main }), true);
+  assert.equal(registrations.get('cluster_spawn').when({ agent: main }), false);
+  assert.equal(masks.get(main.id).includes('pwsh'), true);
+  assert.equal(masks.get(main.id).includes('browser_eval'), true);
+  assert.equal(guard({ name: 'pwsh', agent: observer }), undefined);
+  assert.match(guard({ name: 'pwsh', agent: main }), /cluster_send_plan/);
+  assert.match(guard({ name: 'run_code', agent: main }), /cluster_send_plan/);
+
+  const first = await invoke(main, 'cluster_send_plan', { content: 'Summarize a sample document' });
+  assert.equal(first.queued, true);
+  const plan = await planActivated.promise;
+  assert.ok(starts[0].spec.signal instanceof AbortSignal);
+  assert.equal(starts[0].spec.parent, main);
+  assert.match(starts[0].firstPrompt, /当前角色：Plan/);
+  assert.ok(starts[0].blocked && starts[0].admitted);
+  assert.match(guard({ name: 'write', agent: plan }), /cluster_spawn/);
+  assert.equal(guard({ name: 'read', agent: plan }), undefined);
+
+  await invoke(main, 'cluster_send_plan', { content: 'Use three bullet points' });
+  await nextInstruction.promise;
+  assert.equal(starts.length, 1);
+  assert.equal(messages[0].target, plan.id);
+  assert.ok(messages[0].options.signal instanceof AbortSignal);
+
+  const spawned = await invoke(plan, 'cluster_spawn', { role: 'worker', prompt: 'Draft the summary' });
+  assert.equal(spawned.ok, true);
+  assert.equal(starts[1].spec.parent, plan);
+  assert.match(starts[1].firstPrompt, /叶子执行子代理/);
+  assert.ok(starts[1].blocked && starts[1].admitted);
+  assert.equal(guard({ name: 'pwsh', agent: starts[1].child }), undefined);
+  assert.equal((await invoke(starts[1].child, 'cluster_report', { summary: 'Draft completed' })).status, 'done');
+  workerFinished.resolve({ stopReason: 'aborted', output: [] });
+  await setImmediate();
+  const snapshot = (await api({ op: 'snapshot', sessionId: main.id })).snapshot;
+  assert.equal(snapshot.nodes.find(node => node.id === spawned.nodeId).status, 'done');
+
+  assert.equal((await api({ op: 'exit', sessionId: main.id, force: true })).ok, true);
+  assert.equal(masks.has(main.id), false);
+  assert.equal(guard({ name: 'pwsh', agent: main }), undefined);
+});
