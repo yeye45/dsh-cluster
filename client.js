@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
 
     const React = require('react');
     const h = React.createElement;
-    const { useState, useEffect, useCallback, useMemo } = React;
+    const { useState, useEffect, useCallback, useMemo, useRef } = React;
 
     const inject = ['slots'];
     const API = '/api/dsh-cluster';
@@ -96,11 +96,12 @@ window.__ModuleLoader__.load({
       document.head.appendChild(el);
     }
 
-    async function callApi(payload) {
+    async function callApi(payload, signal) {
       const res = await fetch(API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal,
       });
       return res.json();
     }
@@ -155,7 +156,8 @@ window.__ModuleLoader__.load({
       useEffect(() => sessionBus.subscribe(setBusSid), []);
       const sessionId = String(propSid || busSid || '');
 
-      const [snap, setSnap] = useState(null);
+      const [loadedSnap, setSnap] = useState(null);
+      const snap = loadedSnap?.sessionId === sessionId ? loadedSnap : null;
       const [err, setErr] = useState('');
       const [tab, setTab] = useState('tree');
       const [selectedTpl, setSelectedTpl] = useState('async-standard');
@@ -879,19 +881,26 @@ window.__ModuleLoader__.load({
     function HeroClusterToggle() {
       ensureStyle();
       const [host, setHost] = useState(null);
-      const [armed, setArmed] = useState(null);
-
-      const syncArmed = useCallback(async () => {
-        try {
-          const data = await callApi({ op: 'snapshot', sessionId: '' });
-          if (data && data.ok) setArmed(data.snapshot?.armedNextSession || null);
-        } catch {
-          // ignore
-        }
-      }, []);
+      const [viewSession, setViewSession] = useState(sessionBus.sessionId);
+      const [armState, setArmState] = useState(null);
+      const sequence = useRef(0);
+      const saving = useRef(false);
+      useEffect(() => sessionBus.subscribe(next => {
+        sequence.current += 1;
+        setArmState(null);
+        setViewSession(next);
+      }), []);
 
       useEffect(() => {
         let dead = false;
+        let currentHost = null;
+        const updateHost = next => {
+          if (next === currentHost) return;
+          currentHost = next;
+          sequence.current += 1;
+          setArmState(null);
+          setHost(next);
+        };
         const ensure = () => {
           if (dead || typeof document === 'undefined') return;
           const row =
@@ -899,8 +908,8 @@ window.__ModuleLoader__.load({
             document.querySelector('[data-conversation-hero]') ||
             document.querySelector('[class*="heroWorkspaceRow" i]') ||
             document.querySelector('[class*="hero" i][class*="workspace" i][class*="row" i]');
-          if (!row) {
-            setHost((prev) => (prev ? null : prev));
+          if (!row?.getClientRects().length) {
+            updateHost(null);
             return;
           }
           let el = row.querySelector(':scope > .dc-hero-chip');
@@ -912,10 +921,9 @@ window.__ModuleLoader__.load({
             if (purgeChip) row.insertBefore(el, purgeChip);
             else row.appendChild(el);
           }
-          setHost((prev) => (prev === el ? prev : el));
+          updateHost(el);
         };
         ensure();
-        syncArmed();
         const obs = typeof MutationObserver !== 'undefined' ? new MutationObserver(() => ensure()) : null;
         if (obs) obs.observe(document.body, { childList: true, subtree: true });
         const iv = setInterval(ensure, 1000);
@@ -924,16 +932,58 @@ window.__ModuleLoader__.load({
           if (obs) obs.disconnect();
           clearInterval(iv);
         };
-      }, [syncArmed]);
+      }, []);
+
+      useEffect(() => {
+        if (!host) return;
+        let active = true;
+        let timer;
+        const refresh = async () => {
+          if (!saving.current) {
+            const ticket = ++sequence.current;
+            try {
+              const data = await callApi({ op: 'armStatus' }, AbortSignal.timeout(5000));
+              if (!data?.ok) throw new Error(data?.error || '无法读取集群开关');
+              if (active && ticket === sequence.current) {
+                setArmState({ host, viewSession, armed: Boolean(data.armedNextSession) });
+              }
+            } catch (e) {
+              if (active && ticket === sequence.current) {
+                setArmState({ host, viewSession, error: e?.message || '无法读取集群开关' });
+              }
+            }
+          }
+          if (active) timer = setTimeout(refresh, 1200);
+        };
+        refresh();
+        return () => {
+          active = false;
+          clearTimeout(timer);
+        };
+      }, [host, viewSession]);
 
       if (!host) return null;
+      const state = armState?.host === host && armState.viewSession === viewSession ? armState : null;
+      const armed = state?.armed === true;
+      const confirmed = typeof state?.armed === 'boolean' && !state.saving;
 
       const toggle = async () => {
+        if (!confirmed || saving.current) return;
+        saving.current = true;
+        const ticket = ++sequence.current;
+        setArmState({ host, viewSession, saving: true });
         try {
-          const res = await callApi({ op: 'armNext', enabled: !armed, once: true });
-          if (res && res.ok) setArmed(res.armedNextSession || null);
-        } catch {
-          // ignore
+          const res = await callApi({ op: 'armNext', enabled: !armed, once: true }, AbortSignal.timeout(5000));
+          if (!res?.ok) throw new Error(res?.error || '无法修改集群开关');
+          if (ticket === sequence.current) {
+            setArmState({ host, viewSession, armed: Boolean(res.armedNextSession) });
+          }
+        } catch (e) {
+          if (ticket === sequence.current) {
+            setArmState({ host, viewSession, error: e?.message || '无法修改集群开关' });
+          }
+        } finally {
+          saving.current = false;
         }
       };
 
@@ -942,13 +992,15 @@ window.__ModuleLoader__.load({
         {
           type: 'button',
           className: `dc-hero-btn ${armed ? 'on' : ''}`,
-          title: armed
-            ? '已为即将开始的这条新会话开启集群（发完首条消息后自动复位，不影响后续新会话）'
-            : '点击为即将开始的这条新会话直接开启集群模式',
+          disabled: !confirmed,
+          'aria-pressed': confirmed ? armed : undefined,
+          title: state?.error || (armed ? '集群将在下一次新会话发送首条消息时开启' : '为下一次新会话开启集群'),
           onClick: toggle,
         },
         h('span', { className: `dc-dot ${armed ? 'on' : ''}` }),
-        h('span', null, armed ? '集群: 本次开启' : '集群: 关')
+        h('span', null, state?.error ? '集群: 同步失败' :
+          state?.saving ? '集群: 正在设置' :
+          !confirmed ? '集群: 正在确认' : armed ? '集群: 本次开启' : '集群: 关')
       );
 
       try {

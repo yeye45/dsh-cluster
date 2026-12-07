@@ -106,6 +106,29 @@ test('DSH host enforces the split flow and routes through real activation contra
     }));
   }
   const invoke = (agent, name, args) => registrations.get(name).tool.execute(args, { agent, name });
+  const claim = (agent, turn, source = 'user') => {
+    const message = { role: 'user', source: { kind: source } };
+    for (const handler of handlers.get('agent/inbox/claimed') || []) handler({ agent, turn, message });
+  };
+
+  const draft = addAgent('draft-created-before-arming', {});
+  assert.equal((await api({ op: 'armStatus' })).armedNextSession, null);
+  await api({ op: 'armNext', enabled: true, once: true });
+  const secondDraft = addAgent('unused-draft-created-after-arming', {});
+  claim(observer, 2);
+  claim(draft, 1, 'agent-instructions');
+  claim(addAgent('ordinary-child', { parentSession: main.id, origin: 'subagent' }), 1);
+  assert.equal((await api({ op: 'armStatus' })).armedNextSession.once, true);
+  assert.equal(registrations.get('cluster_send_plan').when({ agent: draft }), false);
+
+  claim(draft, 1);
+  assert.equal(registrations.get('cluster_send_plan').when({ agent: draft }), true);
+  assert.equal(masks.get(draft.id).includes('pwsh'), true);
+  assert.match(roleSection.text({ agent: draft }), /当前角色：Main/);
+  assert.equal((await api({ op: 'armStatus' })).armedNextSession, null);
+  claim(secondDraft, 1);
+  assert.equal(registrations.get('cluster_send_plan').when({ agent: secondDraft }), false);
+
   assert.equal(registrations.get('cluster_send_plan').when({ agent: main }), false);
   assert.equal((await api({ op: 'enable', sessionId: main.id })).ok, true);
   assert.equal(registrations.get('cluster_send_plan').when({ agent: main }), true);
