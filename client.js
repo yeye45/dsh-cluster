@@ -73,6 +73,18 @@ window.__ModuleLoader__.load({
 .dc-input,.dc-select{background:var(--dsw-alias-bg-layer-0,transparent);color:var(--dsw-alias-label-primary,#18181b);
   border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.28));border-radius:8px;padding:5px 9px;font-size:12.5px;font-family:inherit}
 .dc-input{flex:1;min-width:140px}
+.dc-pool-box{display:flex;flex-wrap:wrap;gap:6px;padding:6px 8px;border-radius:8px;
+  border:1px dashed var(--dsw-alias-border-l1,rgba(128,128,128,.3));max-height:110px;overflow:auto}
+.dc-pool-item{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:2px 6px;border-radius:6px;
+  background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.07));cursor:pointer}
+.dc-hero-chip{display:inline-flex;align-items:center;margin-right:6px}
+.dc-hero-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;font-size:12.5px;font-family:inherit;cursor:pointer;white-space:nowrap;
+  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.35));
+  background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08));
+  color:var(--dsw-alias-label-primary,#18181b)}
+.dc-hero-btn.on{border-color:var(--dsw-alias-brand-primary,#2563eb);
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 12%,transparent);
+  color:var(--dsw-alias-brand-primary,#2563eb);font-weight:500}
 `;
 
     function ensureStyle() {
@@ -154,6 +166,8 @@ window.__ModuleLoader__.load({
       const [roleScope, setRoleScope] = useState('global');
       const [roleDrafts, setRoleDrafts] = useState({});
       const [newRoleId, setNewRoleId] = useState('');
+      const [newRoleCanSpawn, setNewRoleCanSpawn] = useState(false);
+      const [newRoleMaxDepth, setNewRoleMaxDepth] = useState(2);
 
       const refresh = useCallback(async () => {
         try {
@@ -640,6 +654,31 @@ window.__ModuleLoader__.load({
                           onChange: (e) => setDraft(r, { ...d, model: e.target.value }),
                         }))
                 ),
+                d.modelMode === 'pool' &&
+                  modelsOfProvider.length > 0 &&
+                  h(
+                    'div',
+                    { className: 'dc-pool-box' },
+                    modelsOfProvider.map((m) => {
+                      const key = `${d.provider}:${m.id}`;
+                      const checked = d.poolModels.includes(key) || m.id === d.model;
+                      return h(
+                        'label',
+                        { key, className: 'dc-pool-item' },
+                        h('input', {
+                          type: 'checkbox',
+                          checked,
+                          onChange: (e) => {
+                            const nextPool = e.target.checked
+                              ? Array.from(new Set([...d.poolModels, key]))
+                              : d.poolModels.filter((x) => x !== key);
+                            setDraft(r, { ...d, poolModels: nextPool });
+                          },
+                        }),
+                        m.name || m.id
+                      );
+                    })
+                  ),
                 h(
                   'div',
                   { className: 'dc-row' },
@@ -670,6 +709,12 @@ window.__ModuleLoader__.load({
                         'select',
                         { className: 'dc-select', value: d.maxEffort, onChange: (e) => setDraft(r, { ...d, maxEffort: e.target.value }) },
                         supportedEfforts.map((ef) => h('option', { key: ef, value: ef }, `上限:${ef}`))
+                      ),
+                      h(
+                        'select',
+                        { className: 'dc-select', value: d.onExceed, onChange: (e) => setDraft(r, { ...d, onExceed: e.target.value }) },
+                        h('option', { value: 'clamp' }, '越界自动夹逼'),
+                        h('option', { value: 'reject' }, '越界直接拒绝')
                       )
                     ),
                   h('span', { className: 'dc-spacer' }),
@@ -724,6 +769,26 @@ window.__ModuleLoader__.load({
                 onChange: (e) => setNewRoleId(e.target.value),
               }),
               h(
+                'label',
+                { className: 'dc-row dc-muted', style: { cursor: 'pointer', gap: 4 } },
+                h('input', {
+                  type: 'checkbox',
+                  checked: newRoleCanSpawn,
+                  onChange: (e) => setNewRoleCanSpawn(e.target.checked),
+                }),
+                '允许再开子代理'
+              ),
+              newRoleCanSpawn &&
+                h(
+                  'select',
+                  {
+                    className: 'dc-select',
+                    value: newRoleMaxDepth,
+                    onChange: (e) => setNewRoleMaxDepth(Number(e.target.value)),
+                  },
+                  [1, 2, 3].map((d) => h('option', { key: d, value: d }, `最大深度:${d}`))
+                ),
+              h(
                 'button',
                 {
                   className: 'dc-btn primary',
@@ -733,9 +798,16 @@ window.__ModuleLoader__.load({
                       op: 'setRolePolicy',
                       scope: 'global',
                       roleId: newRoleId.trim(),
-                      patch: { title: newRoleId.trim(), canSpawn: false, allowPlanSpawn: true },
+                      patch: {
+                        title: newRoleId.trim(),
+                        canSpawn: newRoleCanSpawn,
+                        maxDepth: newRoleCanSpawn ? newRoleMaxDepth : 0,
+                        allowedChildren: newRoleCanSpawn ? ['worker'] : [],
+                        allowPlanSpawn: true,
+                      },
                     });
                     setNewRoleId('');
+                    setNewRoleCanSpawn(false);
                   },
                 },
                 '添加角色'
@@ -803,6 +875,91 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // One-shot toggle on the New Session Hero page ("探索未至之境"), right next to dsh-purge
+    function HeroClusterToggle() {
+      ensureStyle();
+      const [host, setHost] = useState(null);
+      const [armed, setArmed] = useState(null);
+
+      const syncArmed = useCallback(async () => {
+        try {
+          const data = await callApi({ op: 'snapshot', sessionId: '' });
+          if (data && data.ok) setArmed(data.snapshot?.armedNextSession || null);
+        } catch {
+          // ignore
+        }
+      }, []);
+
+      useEffect(() => {
+        let dead = false;
+        const ensure = () => {
+          if (dead || typeof document === 'undefined') return;
+          const row =
+            document.querySelector('[data-dsh-hero-workspace-row]') ||
+            document.querySelector('[data-conversation-hero]') ||
+            document.querySelector('[class*="heroWorkspaceRow" i]') ||
+            document.querySelector('[class*="hero" i][class*="workspace" i][class*="row" i]');
+          if (!row) {
+            setHost((prev) => (prev ? null : prev));
+            return;
+          }
+          let el = row.querySelector(':scope > .dc-hero-chip');
+          if (!el) {
+            el = document.createElement('div');
+            el.className = 'dc-hero-chip';
+            el.setAttribute('data-testid', 'dsh-cluster-hero-chip');
+            const purgeChip = row.querySelector(':scope > .dshp-hero-chip');
+            if (purgeChip) row.insertBefore(el, purgeChip);
+            else row.appendChild(el);
+          }
+          setHost((prev) => (prev === el ? prev : el));
+        };
+        ensure();
+        syncArmed();
+        const obs = typeof MutationObserver !== 'undefined' ? new MutationObserver(() => ensure()) : null;
+        if (obs) obs.observe(document.body, { childList: true, subtree: true });
+        const iv = setInterval(ensure, 1000);
+        return () => {
+          dead = true;
+          if (obs) obs.disconnect();
+          clearInterval(iv);
+        };
+      }, [syncArmed]);
+
+      if (!host) return null;
+
+      const toggle = async () => {
+        try {
+          const res = await callApi({ op: 'armNext', enabled: !armed, once: true });
+          if (res && res.ok) setArmed(res.armedNextSession || null);
+        } catch {
+          // ignore
+        }
+      };
+
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          className: `dc-hero-btn ${armed ? 'on' : ''}`,
+          title: armed
+            ? '已为即将开始的这条新会话开启集群（发完首条消息后自动复位，不影响后续新会话）'
+            : '点击为即将开始的这条新会话直接开启集群模式',
+          onClick: toggle,
+        },
+        h('span', { className: `dc-dot ${armed ? 'on' : ''}` }),
+        h('span', null, armed ? '集群: 本次开启' : '集群: 关')
+      );
+
+      try {
+        const rd = require('react-dom');
+        if (rd && typeof rd.createPortal === 'function') return rd.createPortal(btn, host);
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+
     function apply(ctx) {
       const slots = ctx?.get?.('slots') || ctx?.slots;
       if (!slots) return;
@@ -819,6 +976,13 @@ window.__ModuleLoader__.load({
         slots.register(
           { name: 'conversation.input.right', id: 'dsh-cluster-session-sync', order: 99 },
           (props) => h(SessionSync, props)
+        )
+      );
+      // One-shot start-page toggle next to dsh-purge on New Session Hero page
+      slots.inject('shell.overlay', () =>
+        slots.register(
+          { name: 'shell.overlay', id: 'dsh-cluster-hero-toggle', order: 25 },
+          () => h(HeroClusterToggle)
         )
       );
     }
