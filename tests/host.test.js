@@ -29,6 +29,7 @@ test('DSH host enforces the split flow and routes through real activation contra
   const planActivated = Promise.withResolvers();
   const nextInstruction = Promise.withResolvers();
   const workerFinished = Promise.withResolvers();
+  let rejectMainDelivery = false;
   let guard;
   let roleSection;
 
@@ -72,8 +73,10 @@ test('DSH host enforces the split flow and routes through real activation contra
       };
     },
     async sendMessage(sender, target, blocks, options) {
+      if (target === main.id && rejectMainDelivery) throw new Error('Main inbox unavailable');
       messages.push({ sender, target, blocks, options });
       nextInstruction.resolve();
+      return { messageId: `message-${messages.length}` };
     },
     interrupt() {},
   };
@@ -132,7 +135,7 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.equal(registrations.get('cluster_send_plan').when({ agent: secondDraft }), false);
 
   assert.equal(registrations.get('cluster_send_plan').when({ agent: main }), false);
-  assert.equal((await api({ op: 'enable', sessionId: main.id })).ok, true);
+  assert.equal((await api({ op: 'enable', sessionId: main.id, templateId: 'async-strict-review' })).ok, true);
   assert.equal(registrations.get('cluster_send_plan').when({ agent: main }), true);
   assert.equal(registrations.get('cluster_spawn').when({ agent: main }), false);
   assert.equal(masks.get(main.id).includes('pwsh'), true);
@@ -164,6 +167,7 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.equal(messages[0].target, plan.id);
   assert.ok(messages[0].options.signal instanceof AbortSignal);
   assert.equal((await invoke(plan, 'cluster_inbox_pull', {})).messages.length, 1);
+  assert.match(roleSection.text({ agent: plan }), /cluster_wait/);
 
   const spawned = await invoke(plan, 'cluster_spawn', { role: 'worker', prompt: 'Draft the summary' });
   assert.equal(spawned.ok, true);
@@ -229,6 +233,46 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.equal(late.messages[0].result.attempt, 1);
   assert.equal(late.messages[0].content, 'Checked');
   assert.equal((await invoke(plan, 'cluster_status', {})).activeWorkerCount, 0);
+
+  // DSH restores the same session ID before assembling a later request.
+  const resumedPlan = addAgent(plan.id, plan.session.header, 'resume');
+  assert.equal(roleSection.text({ agent: resumedPlan }), starts[0].firstPrompt);
+  const blockedFinal = await invoke(resumedPlan, 'cluster_checkpoint', { summary: 'Unverified result', final: true });
+  assert.equal(blockedFinal.blocked, true);
+  assert.equal(messages.length, 3, 'a failed review gate must not announce completion');
+  const review = await invoke(resumedPlan, 'cluster_spawn', { role: 'reviewer', prompt: 'Verify the results' });
+  assert.equal(review.ok, true);
+  const reviewer = starts.at(-1);
+  assert.match(reviewer.firstPrompt, /当前角色：Reviewer/);
+  assert.match(reviewer.firstPrompt, /reviewPassed/);
+  assert.equal((await invoke(reviewer.child, 'cluster_report', { summary: 'Evidence checked', reviewPassed: true })).status, 'done');
+  await invoke(resumedPlan, 'cluster_inbox_pull', {});
+  assert.equal(messages.length, 3, 'ordinary Worker and Reviewer reports stay with Plan');
+
+  const notice = await invoke(resumedPlan, 'cluster_notify_main', { kind: 'needs_input', text: 'Choose which report to publish' });
+  assert.equal(notice.ok, true);
+  assert.equal(notice.notice.delivery, 'accepted');
+  assert.equal(notice.notice.messageId, 'message-4');
+  assert.equal(messages[3].sender, resumedPlan);
+  assert.equal(messages[3].target, main.id);
+  assert.match(messages[3].blocks[0].text, /Choose which report to publish/);
+
+  await invoke(resumedPlan, 'cluster_checkpoint', { summary: 'Internal progress' });
+  assert.equal(messages.length, 4, 'ordinary checkpoints stay with Plan');
+  const final = await invoke(resumedPlan, 'cluster_checkpoint', {
+    summary: 'Publication prepared and verified', completedTasks: ['Draft', 'Review'], final: true,
+  });
+  assert.equal(final.notice.delivery, 'accepted');
+  assert.equal(messages[4].target, main.id);
+  assert.match(messages[4].blocks[0].text, /Publication prepared and verified/);
+
+  rejectMainDelivery = true;
+  const stored = await invoke(resumedPlan, 'cluster_notify_main', { kind: 'blocked', text: 'Publication access denied' });
+  assert.equal(stored.ok, true);
+  assert.equal(stored.notice.delivery, 'stored');
+  assert.equal(messages.length, 5);
+  const mainStatus = await invoke(main, 'cluster_status', {});
+  assert.deepEqual(mainStatus.notices.map(item => item.text), [notice.notice.text, final.notice.text, stored.notice.text]);
 
   assert.equal((await api({ op: 'exit', sessionId: main.id, force: true })).ok, true);
   assert.equal(masks.has(main.id), false);
