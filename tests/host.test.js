@@ -29,6 +29,8 @@ test('DSH host enforces the split flow and routes through real activation contra
   const planActivated = Promise.withResolvers();
   const nextInstruction = Promise.withResolvers();
   const workerFinished = Promise.withResolvers();
+  const waitStarted = Promise.withResolvers();
+  const workerInput = Promise.withResolvers();
   let guard;
   let roleSection;
 
@@ -89,8 +91,14 @@ test('DSH host enforces the split flow and routes through real activation contra
     webServer: { register: route => { routes.set(route.path, route); } },
     tools: {
       guard(handler) { guard = handler; return () => {}; },
-      view: () => ({ restrictableNames: new Set([...nativeNames, ...registrations.keys()]) }),
+      view: () => ({ restrictableNames: new Set([...nativeNames, 'wait_agent', ...registrations.keys()]) }),
       register(tool, { when }) { registrations.set(tool.name, { tool, when }); },
+      get: name => name === 'wait_agent' ? {
+        execute(args, exec) {
+          waitStarted.resolve({ args, exec });
+          return workerInput.promise;
+        },
+      } : undefined,
     },
   };
   apply(ctx, { homeDir: home, dshHome: home });
@@ -151,15 +159,21 @@ test('DSH host enforces the split flow and routes through real activation contra
     assert.match(guard({ name, agent: plan }), /cluster_spawn/);
   }
   assert.equal(registrations.get('cluster_spawn').when({ agent: plan }), true);
+  assert.equal(masks.get(plan.id).includes('wait_agent'), false);
+  assert.equal(guard({ name: 'wait_agent', agent: plan }), undefined);
+  assert.ok(guard({ name: 'wait_agent', agent: main }));
+  assert.equal((await invoke(plan, 'cluster_inbox_pull', {})).messages.length, 1);
 
   await invoke(main, 'cluster_send_plan', { content: 'Use three bullet points' });
   await nextInstruction.promise;
   assert.equal(starts.length, 1);
   assert.equal(messages[0].target, plan.id);
   assert.ok(messages[0].options.signal instanceof AbortSignal);
+  assert.equal((await invoke(plan, 'cluster_inbox_pull', {})).messages.length, 1);
 
   const spawned = await invoke(plan, 'cluster_spawn', { role: 'worker', prompt: 'Draft the summary' });
   assert.equal(spawned.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(spawned)), spawned);
   assert.equal(starts[1].spec.parent, plan);
   assert.match(starts[1].firstPrompt, /叶子执行子代理/);
   assert.ok(starts[1].blocked && starts[1].admitted);
@@ -168,7 +182,17 @@ test('DSH host enforces the split flow and routes through real activation contra
     assert.equal(masks.get(starts[1].child.id)?.includes(name), false);
     assert.equal(guard({ name, agent: starts[1].child }), undefined);
   }
+  const running = await invoke(plan, 'cluster_status', { includeTree: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(running)), running);
+  const waiting = invoke(plan, 'cluster_status', { includeTree: true });
+  const wait = await waitStarted.promise;
+  assert.equal(wait.exec.agent, plan);
+  assert.equal(wait.args.timeout_ms, 120000);
   assert.equal((await invoke(starts[1].child, 'cluster_report', { summary: 'Draft completed' })).status, 'done');
+  workerInput.resolve({ timedOut: false });
+  const advanced = await waiting;
+  assert.equal(advanced.wait.timedOut, false);
+  assert.equal(advanced.nodes.find(node => node.id === spawned.nodeId).status, 'done');
   workerFinished.resolve({ stopReason: 'aborted', output: [] });
   await setImmediate();
   const snapshot = (await api({ op: 'snapshot', sessionId: main.id })).snapshot;
