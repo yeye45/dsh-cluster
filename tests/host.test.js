@@ -20,6 +20,7 @@ test('DSH host enforces the split flow and routes through real activation contra
   const registrations = new Map();
   const routes = new Map();
   const masks = new Map();
+  const removedInboxMessages = [];
   const nativeNames = [
     'pwsh', 'write', 'browser_eval', 'subagent', 'send_message',
     'read', 'glob', 'grep', 'read_image', 'web_fetch', 'web_search', 'ask_user_question',
@@ -39,6 +40,7 @@ test('DSH host enforces the split flow and routes through real activation contra
       id,
       status: 'running',
       session: { id, header },
+      inbox: { remove(id) { removedInboxMessages.push(id); return true; } },
       ctx: {
         tools: {
           restrict({ deny }) {
@@ -150,8 +152,26 @@ test('DSH host enforces the split flow and routes through real activation contra
   const plan = await planActivated.promise;
   assert.ok(starts[0].spec.signal instanceof AbortSignal);
   assert.equal(starts[0].spec.parent, main);
+  assert.equal(starts[0].spec.delivery, 'caller');
   assert.match(starts[0].firstPrompt, /当前角色：Plan/);
   assert.ok(starts[0].blocked && starts[0].admitted);
+  const insert = (agent, message) => {
+    for (const handler of handlers.get('agent/inbox/inserted') || []) handler({ agent, message });
+  };
+  const settlement = { id: 'settlement-plan', source: { kind: 'subagent-settled', senderSessionId: plan.id } };
+  main.status = 'idle';
+  insert(main, settlement);
+  insert(observer, settlement);
+  insert(main, { id: 'explicit-notice', source: { kind: 'agent-message', senderSessionId: plan.id } });
+  assert.deepEqual(removedInboxMessages, ['settlement-plan']);
+  const preStep = [...(handlers.get('agent/pre-step') || [])][0];
+  const silent = await preStep({ agent: main, step: 1, messages: [] }, () => ({ kind: 'enter', messages: ['new runtime context'] }));
+  assert.deepEqual(silent, { kind: 'enter', messages: [] });
+  const userMessage = { id: 'work-request', source: { kind: 'user' } };
+  const claimed = [settlement, userMessage];
+  const mixed = await preStep({ agent: main, step: 1, messages: claimed }, () => ({ kind: 'enter', messages: claimed }));
+  assert.deepEqual(mixed.messages, [userMessage]);
+  main.status = 'running';
   for (const name of nativeNames) {
     assert.equal(masks.get(plan.id).includes(name), true, `Plan must not be offered ${name}`);
     assert.match(guard({ name, agent: plan }), /cluster_spawn/);
@@ -174,6 +194,9 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.equal(spawned.ok, true);
   assert.deepEqual(JSON.parse(JSON.stringify(spawned)), spawned);
   assert.equal(starts[1].spec.parent, plan);
+  assert.equal(starts[1].spec.delivery, 'parent');
+  insert(plan, { id: 'settlement-worker', source: { kind: 'subagent-settled', senderSessionId: starts[1].child.id } });
+  assert.deepEqual(removedInboxMessages, ['settlement-plan']);
   assert.match(starts[1].firstPrompt, /叶子执行子代理/);
   assert.ok(starts[1].blocked && starts[1].admitted);
   assert.equal(guard({ name: 'pwsh', agent: starts[1].child }), undefined);
@@ -257,6 +280,11 @@ test('DSH host enforces the split flow and routes through real activation contra
   starts[1].child.status = 'idle';
   reviewer.child.status = 'idle';
 
+  const milestone = await invoke(resumedPlan, 'cluster_notify_main', { kind: 'milestone', text: 'Draft prepared' });
+  const waitingNotice = await invoke(resumedPlan, 'cluster_notify_main', { kind: 'waiting', text: 'Validation still running' });
+  assert.equal(milestone.notice.delivery, 'board');
+  assert.equal(waitingNotice.notice.delivery, 'board');
+  assert.equal(messages.length, 3, 'progress and waiting notices must not wake Main');
   const notice = await invoke(resumedPlan, 'cluster_notify_main', { kind: 'needs_input', text: 'Choose which report to publish' });
   assert.equal(notice.ok, true);
   assert.equal(notice.notice.delivery, 'accepted');
@@ -298,11 +326,15 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.equal(stored.notice.delivery, 'stored');
   assert.equal(messages.length, beforeFinal + 1);
   const mainStatus = await invoke(main, 'cluster_status', {});
-  assert.deepEqual(mainStatus.notices.map(item => item.text), [notice.notice.text, final.notice.text, stored.notice.text]);
+  assert.deepEqual(mainStatus.notices.map(item => item.text), [milestone, waitingNotice, notice, final, stored].map(value => value.notice.text));
 
   assert.equal((await api({ op: 'exit', sessionId: main.id, force: true })).ok, true);
   assert.equal(masks.has(main.id), false);
   assert.equal(guard({ name: 'pwsh', agent: main }), undefined);
+  const exitMessages = [{ ...settlement }];
+  const handoff = await preStep({ agent: main, step: 1, messages: exitMessages }, () => ({ kind: 'enter', messages: exitMessages }));
+  assert.equal(handoff.messages.length, 1);
+  assert.match(handoff.messages[0].content, /退出交接摘要/);
 });
 
 test('strict hierarchical encapsulation keeps grandchild reports out of Plan inbox and wait', { timeout: 5000 }, async t => {
@@ -318,6 +350,7 @@ test('strict hierarchical encapsulation keeps grandchild reports out of Plan inb
   const registrations = new Map();
   const starts = [];
   const planActivated = Promise.withResolvers();
+  const resumedTargets = [];
 
   function addAgent(id, header = {}) {
     const agent = {
@@ -340,7 +373,10 @@ test('strict hierarchical encapsulation keeps grandchild reports out of Plan inb
       if (role === 'plan') planActivated.resolve(child);
       return { childId: child.id, result: new Promise(() => {}) };
     },
-    async sendMessage() { return { messageId: 'm-1' }; },
+    async sendMessage(_sender, target) {
+      resumedTargets.push(target);
+      return { messageId: 'm-1' };
+    },
     interrupt() {},
   };
   const ctx = {
@@ -424,4 +460,15 @@ test('strict hierarchical encapsulation keeps grandchild reports out of Plan inb
   assert.equal(pulled.messages.length, 1);
   assert.equal(pulled.messages[0].result.nodeId, rev.nodeId);
   assert.equal(pulled.messages[0].result.reviewPassed, true);
+
+  const next = await invoke(plan, 'cluster_spawn', { role: 'worker', prompt: 'Check revised artifact' });
+  const nextWorker = starts.at(-1).child;
+  agents.delete(plan.id);
+  agents.delete(nextWorker.id);
+  for (const handler of handlers.get('subagent/end') || []) {
+    handler({ id: nextWorker.id, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'Revised artifact checked' }] });
+  }
+  assert.deepEqual(resumedTargets, [plan.id], 'a cold Plan resumes on a normal Worker result without notifying Main');
+  const late = await invoke(plan, 'cluster_inbox_pull', {});
+  assert.equal(late.messages[0].result.nodeId, next.nodeId);
 });
