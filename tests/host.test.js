@@ -30,6 +30,7 @@ test('DSH host enforces the split flow and routes through real activation contra
   const nextInstruction = Promise.withResolvers();
   const workerFinished = Promise.withResolvers();
   let rejectMainDelivery = false;
+  const jobs = [];
   let guard;
   let roleSection;
 
@@ -81,7 +82,7 @@ test('DSH host enforces the split flow and routes through real activation contra
     interrupt() {},
   };
   const ctx = {
-    get: name => name === 'subagents' ? subagents : undefined,
+    get: name => name === 'subagents' ? subagents : name === 'jobs' ? { list: () => jobs } : undefined,
     on(name, listener) {
       if (!handlers.has(name)) handlers.set(name, new Set());
       handlers.get(name).add(listener);
@@ -98,7 +99,7 @@ test('DSH host enforces the split flow and routes through real activation contra
       register(tool, { when }) { registrations.set(tool.name, { tool, when }); },
     },
   };
-  apply(ctx, { homeDir: home, dshHome: home });
+  const { orchestrator } = apply(ctx, { homeDir: home, dshHome: home });
 
   function api(body) {
     const req = Object.assign(Readable.from([JSON.stringify(body)]), {
@@ -201,12 +202,14 @@ test('DSH host enforces the split flow and routes through real activation contra
   const slow = await invoke(plan, 'cluster_spawn', { role: 'worker', prompt: 'Check the bibliography' });
   const timedOut = await invoke(plan, 'cluster_wait', { nodeIds: [slow.nodeId], timeoutMs: 10 });
   assert.equal(timedOut.outcome, 'timeout');
+  assert.ok(timedOut.elapsedMs >= 10);
   assert.equal(timedOut.alreadyReported, false);
   assert.equal(timedOut.workers[0].status, 'running');
   assert.equal(timedOut.workers[0].hostStatus, 'running');
   assert.equal((await invoke(plan, 'cluster_status', {})).activeWorkerCount, 1);
   const repeated = await invoke(plan, 'cluster_wait', { nodeIds: [slow.nodeId], timeoutMs: 120000 });
   assert.equal(repeated.outcome, 'timeout');
+  assert.ok(repeated.elapsedMs < timedOut.elapsedMs);
   assert.equal(repeated.alreadyReported, true);
   assert.equal(starts.length, 3);
   assert.equal((await invoke(starts[2].child, 'cluster_report', { summary: 'First check completed' })).status, 'done');
@@ -219,6 +222,7 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.equal(newTimeout.alreadyReported, false);
   agents.delete(plan.id);
   const closeWorker = () => {
+    agents.delete(slow.sessionId);
     for (const handler of handlers.get('subagent/end') || []) {
       handler({ id: slow.sessionId, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'Checked' }] });
     }
@@ -248,6 +252,10 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.equal((await invoke(reviewer.child, 'cluster_report', { summary: 'Evidence checked', reviewPassed: true })).status, 'done');
   await invoke(resumedPlan, 'cluster_inbox_pull', {});
   assert.equal(messages.length, 3, 'ordinary Worker and Reviewer reports stay with Plan');
+  const premature = await invoke(resumedPlan, 'cluster_checkpoint', { summary: 'Still closing', final: true });
+  assert.deepEqual(premature.blockers.activeWorkerIds, [spawned.nodeId, review.nodeId]);
+  starts[1].child.status = 'idle';
+  reviewer.child.status = 'idle';
 
   const notice = await invoke(resumedPlan, 'cluster_notify_main', { kind: 'needs_input', text: 'Choose which report to publish' });
   assert.equal(notice.ok, true);
@@ -259,18 +267,36 @@ test('DSH host enforces the split flow and routes through real activation contra
 
   await invoke(resumedPlan, 'cluster_checkpoint', { summary: 'Internal progress' });
   assert.equal(messages.length, 4, 'ordinary checkpoints stay with Plan');
+  jobs.push({ id: 'job-1', owner: reviewer.child.id, status: 'running' });
+  const building = await invoke(resumedPlan, 'cluster_checkpoint', { summary: 'Job still writing', final: true });
+  assert.deepEqual(building.blockers.activeJobs, [{ nodeId: review.nodeId, jobId: 'job-1', status: 'running' }]);
+  jobs.length = 0;
+  const lateGoal = await invoke(main, 'cluster_send_plan', { content: 'Ordinary follow-up' });
+  const urgent = await invoke(main, 'cluster_send_plan', { content: 'Check the evidence first', type: 'note', priority: 'high' });
+  const waitForInstructions = await invoke(resumedPlan, 'cluster_wait', {});
+  assert.equal(waitForInstructions.outcome, 'new_instruction');
+  assert.deepEqual(waitForInstructions.messageIds, [urgent.messageId, lateGoal.messageId]);
+  const pending = await invoke(resumedPlan, 'cluster_checkpoint', { summary: 'Inbox still pending', final: true });
+  assert.deepEqual(pending.blockers.pendingInboxIds, [urgent.messageId, lateGoal.messageId]);
+  const pulled = await invoke(resumedPlan, 'cluster_inbox_pull', {});
+  assert.deepEqual(pulled.messages.map(item => item.id), [urgent.messageId, lateGoal.messageId]);
+  const unhandled = await invoke(resumedPlan, 'cluster_checkpoint', { summary: 'High priority still unhandled', final: true });
+  assert.deepEqual(unhandled.blockers.unhandledHighPriorityIds, [urgent.messageId]);
+  await invoke(resumedPlan, 'cluster_inbox_pull', { handledIds: [urgent.messageId] });
+  await orchestrator._lastWake;
+  const beforeFinal = messages.length;
   const final = await invoke(resumedPlan, 'cluster_checkpoint', {
     summary: 'Publication prepared and verified', completedTasks: ['Draft', 'Review'], final: true,
   });
   assert.equal(final.notice.delivery, 'accepted');
-  assert.equal(messages[4].target, main.id);
-  assert.match(messages[4].blocks[0].text, /Publication prepared and verified/);
+  assert.equal(messages[beforeFinal].target, main.id);
+  assert.match(messages[beforeFinal].blocks[0].text, /Publication prepared and verified/);
 
   rejectMainDelivery = true;
   const stored = await invoke(resumedPlan, 'cluster_notify_main', { kind: 'blocked', text: 'Publication access denied' });
   assert.equal(stored.ok, true);
   assert.equal(stored.notice.delivery, 'stored');
-  assert.equal(messages.length, 5);
+  assert.equal(messages.length, beforeFinal + 1);
   const mainStatus = await invoke(main, 'cluster_status', {});
   assert.deepEqual(mainStatus.notices.map(item => item.text), [notice.notice.text, final.notice.text, stored.notice.text]);
 

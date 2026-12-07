@@ -152,6 +152,7 @@ test('unified-direct template (Main+Plan combined), concurrency cap, and strict 
 
     // Finish w1 so a reviewer can use the freed concurrency slot.
     h.orchestrator.recordSubagentCompletion({ mainSessionId: 'u1', nodeId: w1.nodeId, rawText: '完成任务 1' });
+    h.orchestrator.recordSubagentCompletion({ mainSessionId: 'u1', nodeId: w2.nodeId, rawText: '完成任务 2' });
 
     // A normal reviewer summary without an explicit decision must not pass the gate.
     const incompleteReview = await h.orchestrator.spawnSubagent({ callerSessionId: 'u1', role: 'reviewer', prompt: '独立盲审' });
