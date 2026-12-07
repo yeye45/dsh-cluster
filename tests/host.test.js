@@ -20,7 +20,10 @@ test('DSH host enforces the split flow and routes through real activation contra
   const registrations = new Map();
   const routes = new Map();
   const masks = new Map();
-  const nativeNames = ['pwsh', 'write', 'browser_eval', 'subagent', 'send_message', 'read', 'ask_user_question'];
+  const nativeNames = [
+    'pwsh', 'write', 'browser_eval', 'subagent', 'send_message',
+    'read', 'glob', 'grep', 'read_image', 'web_fetch', 'web_search', 'ask_user_question',
+  ];
   const starts = [];
   const messages = [];
   const planActivated = Promise.withResolvers();
@@ -120,8 +123,11 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.equal(starts[0].spec.parent, main);
   assert.match(starts[0].firstPrompt, /当前角色：Plan/);
   assert.ok(starts[0].blocked && starts[0].admitted);
-  assert.match(guard({ name: 'write', agent: plan }), /cluster_spawn/);
-  assert.equal(guard({ name: 'read', agent: plan }), undefined);
+  for (const name of nativeNames) {
+    assert.equal(masks.get(plan.id).includes(name), true, `Plan must not be offered ${name}`);
+    assert.match(guard({ name, agent: plan }), /cluster_spawn/);
+  }
+  assert.equal(registrations.get('cluster_spawn').when({ agent: plan }), true);
 
   await invoke(main, 'cluster_send_plan', { content: 'Use three bullet points' });
   await nextInstruction.promise;
@@ -135,6 +141,10 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.match(starts[1].firstPrompt, /叶子执行子代理/);
   assert.ok(starts[1].blocked && starts[1].admitted);
   assert.equal(guard({ name: 'pwsh', agent: starts[1].child }), undefined);
+  for (const name of ['read', 'glob', 'grep']) {
+    assert.equal(masks.get(starts[1].child.id)?.includes(name), false);
+    assert.equal(guard({ name, agent: starts[1].child }), undefined);
+  }
   assert.equal((await invoke(starts[1].child, 'cluster_report', { summary: 'Draft completed' })).status, 'done');
   workerFinished.resolve({ stopReason: 'aborted', output: [] });
   await setImmediate();
