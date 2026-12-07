@@ -29,14 +29,13 @@ test('DSH host enforces the split flow and routes through real activation contra
   const planActivated = Promise.withResolvers();
   const nextInstruction = Promise.withResolvers();
   const workerFinished = Promise.withResolvers();
-  const waitStarted = Promise.withResolvers();
-  const workerInput = Promise.withResolvers();
   let guard;
   let roleSection;
 
   function addAgent(id, header, source = 'startup') {
     const agent = {
       id,
+      status: 'running',
       session: { id, header },
       ctx: {
         tools: {
@@ -68,7 +67,8 @@ test('DSH host enforces the split flow and routes through real activation contra
       if (role === 'plan') planActivated.resolve(child);
       return {
         childId: child.id,
-        result: role === 'worker' ? workerFinished.promise : Promise.resolve({ stopReason: 'completed', output: [] }),
+        result: role === 'plan' ? Promise.resolve({ stopReason: 'completed', output: [] }) :
+          starts.length === 2 ? workerFinished.promise : new Promise(() => {}),
       };
     },
     async sendMessage(sender, target, blocks, options) {
@@ -93,12 +93,6 @@ test('DSH host enforces the split flow and routes through real activation contra
       guard(handler) { guard = handler; return () => {}; },
       view: () => ({ restrictableNames: new Set([...nativeNames, 'wait_agent', ...registrations.keys()]) }),
       register(tool, { when }) { registrations.set(tool.name, { tool, when }); },
-      get: name => name === 'wait_agent' ? {
-        execute(args, exec) {
-          waitStarted.resolve({ args, exec });
-          return workerInput.promise;
-        },
-      } : undefined,
     },
   };
   apply(ctx, { homeDir: home, dshHome: home });
@@ -159,8 +153,8 @@ test('DSH host enforces the split flow and routes through real activation contra
     assert.match(guard({ name, agent: plan }), /cluster_spawn/);
   }
   assert.equal(registrations.get('cluster_spawn').when({ agent: plan }), true);
-  assert.equal(masks.get(plan.id).includes('wait_agent'), false);
-  assert.equal(guard({ name: 'wait_agent', agent: plan }), undefined);
+  assert.equal(registrations.get('cluster_wait').when({ agent: plan }), true);
+  assert.equal(masks.get(plan.id).includes('wait_agent'), true);
   assert.ok(guard({ name: 'wait_agent', agent: main }));
   assert.equal((await invoke(plan, 'cluster_inbox_pull', {})).messages.length, 1);
 
@@ -184,19 +178,57 @@ test('DSH host enforces the split flow and routes through real activation contra
   }
   const running = await invoke(plan, 'cluster_status', { includeTree: true });
   assert.deepEqual(JSON.parse(JSON.stringify(running)), running);
-  const waiting = invoke(plan, 'cluster_status', { includeTree: true });
-  const wait = await waitStarted.promise;
-  assert.equal(wait.exec.agent, plan);
-  assert.equal(wait.args.timeout_ms, 120000);
+  const waiting = invoke(plan, 'cluster_wait', { nodeIds: [spawned.nodeId] });
   assert.equal((await invoke(starts[1].child, 'cluster_report', { summary: 'Draft completed' })).status, 'done');
-  workerInput.resolve({ timedOut: false });
   const advanced = await waiting;
-  assert.equal(advanced.wait.timedOut, false);
-  assert.equal(advanced.nodes.find(node => node.id === spawned.nodeId).status, 'done');
+  assert.equal(advanced.outcome, 'worker_finished');
+  assert.equal(advanced.workers[0].status, 'done');
+  const inbox = await invoke(plan, 'cluster_inbox_pull', { ackIds: advanced.messageIds });
+  assert.equal(inbox.messages[0].type, 'worker_result');
+  assert.deepEqual(inbox.messages[0].result, {
+    nodeId: spawned.nodeId, role: 'worker', attempt: 0, status: 'done', artifacts: [],
+  });
   workerFinished.resolve({ stopReason: 'aborted', output: [] });
   await setImmediate();
+  assert.deepEqual((await invoke(plan, 'cluster_inbox_pull', {})).messages, []);
   const snapshot = (await api({ op: 'snapshot', sessionId: main.id })).snapshot;
   assert.equal(snapshot.nodes.find(node => node.id === spawned.nodeId).status, 'done');
+
+  const slow = await invoke(plan, 'cluster_spawn', { role: 'worker', prompt: 'Check the bibliography' });
+  const timedOut = await invoke(plan, 'cluster_wait', { nodeIds: [slow.nodeId], timeoutMs: 10 });
+  assert.equal(timedOut.outcome, 'timeout');
+  assert.equal(timedOut.alreadyReported, false);
+  assert.equal(timedOut.workers[0].status, 'running');
+  assert.equal(timedOut.workers[0].hostStatus, 'running');
+  assert.equal((await invoke(plan, 'cluster_status', {})).activeWorkerCount, 1);
+  const repeated = await invoke(plan, 'cluster_wait', { nodeIds: [slow.nodeId], timeoutMs: 120000 });
+  assert.equal(repeated.outcome, 'timeout');
+  assert.equal(repeated.alreadyReported, true);
+  assert.equal(starts.length, 3);
+  assert.equal((await invoke(starts[2].child, 'cluster_report', { summary: 'First check completed' })).status, 'done');
+  const firstReport = await invoke(plan, 'cluster_inbox_pull', {});
+  assert.equal(firstReport.messages[0].result.attempt, 0);
+  const reused = await invoke(plan, 'cluster_reuse', { nodeId: slow.nodeId, prompt: 'Check additions' });
+  assert.equal(reused.reused, true);
+  const newTimeout = await invoke(plan, 'cluster_wait', { nodeIds: [slow.nodeId], timeoutMs: 10 });
+  assert.equal(newTimeout.outcome, 'timeout');
+  assert.equal(newTimeout.alreadyReported, false);
+  agents.delete(plan.id);
+  const closeWorker = () => {
+    for (const handler of handlers.get('subagent/end') || []) {
+      handler({ id: slow.sessionId, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: 'Checked' }] });
+    }
+  };
+  closeWorker();
+  closeWorker();
+  assert.equal(messages.length, 3);
+  assert.equal(messages[2].target, plan.id);
+  const late = await invoke(plan, 'cluster_inbox_pull', {});
+  assert.equal(late.messages.length, 1);
+  assert.equal(late.messages[0].result.nodeId, slow.nodeId);
+  assert.equal(late.messages[0].result.attempt, 1);
+  assert.equal(late.messages[0].content, 'Checked');
+  assert.equal((await invoke(plan, 'cluster_status', {})).activeWorkerCount, 0);
 
   assert.equal((await api({ op: 'exit', sessionId: main.id, force: true })).ok, true);
   assert.equal(masks.has(main.id), false);
