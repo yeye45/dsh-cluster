@@ -26,6 +26,11 @@ window.__ModuleLoader__.load({
 .dc-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;cursor:pointer;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;
   border:1px solid var(--dsw-alias-border-l1,#444);background:var(--dsw-alias-bg-layer-2,#222);color:var(--dsw-alias-label-primary,#eee)}
 .dc-pill.on{border-color:rgba(77,166,255,.55);background:rgba(77,166,255,.14);color:#7cc0ff}
+.dc-tab-chip{display:inline-flex;align-items:center;margin-left:2px}
+.dc-tab-btn{display:inline-flex;align-items:center;gap:5px;padding:6px 10px;border:0;border-bottom:2px solid transparent;
+  background:transparent;color:var(--dsw-alias-label-secondary,#71717a);font-size:13.5px;font-family:inherit;cursor:pointer;white-space:nowrap}
+.dc-tab-btn:hover{color:var(--dsw-alias-label-primary,#18181b)}
+.dc-tab-btn.on{color:var(--dsw-alias-brand-primary,#3b82f6);border-bottom-color:var(--dsw-alias-brand-primary,#3b82f6);font-weight:500}
 .dc-dot{width:7px;height:7px;border-radius:50%;background:#888}
 .dc-dot.on{background:#34d399;box-shadow:0 0 0 2px rgba(52,211,153,.22)}
 .dc-dot.warn{background:#f59e0b}
@@ -819,17 +824,80 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    function TabRowClusterMount() {
+      ensureStyle();
+      const { open, snap } = useUiBus();
+      const [host, setHost] = useState(null);
+
+      useEffect(() => {
+        let dead = false;
+        const ensure = () => {
+          if (dead || typeof document === 'undefined') return;
+          const row =
+            document.querySelector('[data-conversation-tabs]') ||
+            document.querySelector('[data-conversation-tabrow]') ||
+            document.querySelector("[role='tablist'][aria-label*='对话' i]") ||
+            document.querySelector("[class*='conversation' i][class*='tab' i][class*='row' i]");
+          if (!row) {
+            setHost((prev) => (prev ? null : prev));
+            return;
+          }
+          let el = row.querySelector(':scope > .dc-tab-chip');
+          if (!el) {
+            el = document.createElement('div');
+            el.className = 'dc-tab-chip';
+            el.setAttribute('data-testid', 'dsh-cluster-tab-chip');
+            const purgeChip = row.querySelector(':scope > .dshp-tab-chip');
+            if (purgeChip && purgeChip.nextSibling) {
+              row.insertBefore(el, purgeChip.nextSibling);
+            } else {
+              row.appendChild(el);
+            }
+          }
+          setHost((prev) => (prev === el ? prev : el));
+        };
+        ensure();
+        const obs = typeof MutationObserver !== 'undefined' ? new MutationObserver(() => ensure()) : null;
+        if (obs) obs.observe(document.body, { childList: true, subtree: true });
+        const iv = setInterval(ensure, 1000);
+        return () => {
+          dead = true;
+          if (obs) obs.disconnect();
+          clearInterval(iv);
+        };
+      }, []);
+
+      if (!host) return null;
+      const enabled = Boolean(snap?.enabled);
+      const activeWorkers = snap?.activeWorkerCount || 0;
+      const maxC = snap?.policy?.maxConcurrent || 3;
+      const label = enabled ? `集群 (${activeWorkers}/${maxC})` : '集群';
+
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          className: `dc-tab-btn ${open || enabled ? 'on' : ''}`,
+          title: enabled ? 'Agent 集群运行中 · 点击打开控制台' : 'Agent 集群 · 点击打开控制台',
+          onClick: () => uiBus.toggle(),
+        },
+        enabled && h('span', { className: 'dc-dot on' }),
+        h('span', null, label)
+      );
+
+      try {
+        const rd = require('react-dom');
+        if (rd && typeof rd.createPortal === 'function') return rd.createPortal(btn, host);
+      } catch {
+        // fallback ignored
+      }
+      return null;
+    }
+
     function apply(ctx) {
       const slots = ctx?.get?.('slots') || ctx?.slots;
       if (!slots) return;
       ensureStyle();
-      // Visible button cleanly in top session header (spacious, never crowds the composer)
-      slots.inject('conversation.session.header.utilities', () =>
-        slots.register(
-          { name: 'conversation.session.header.utilities', id: 'dsh-cluster-header-pill', order: 20, label: 'Agent 集群' },
-          (props) => h(HeaderPill, props)
-        )
-      );
       // Zero-footprint sessionId sync hook
       slots.inject('conversation.input.right', () =>
         slots.register(
@@ -837,10 +905,11 @@ window.__ModuleLoader__.load({
           (props) => h(SessionSync, props)
         )
       );
+      // Mount tab button next to dsh-purge in conversation tab row + dockable console overlay
       slots.inject('shell.overlay', () =>
         slots.register(
           { name: 'shell.overlay', id: 'dsh-cluster-dock', order: 25 },
-          () => h(ClusterDock)
+          () => h(React.Fragment, null, h(TabRowClusterMount), h(ClusterDock))
         )
       );
     }
