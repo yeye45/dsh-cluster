@@ -1,0 +1,62 @@
+{
+  "name": "dsh-cluster",
+  "version": "0.1.0",
+  "description": "Session-scoped asynchronous Main/Plan multi-agent cluster orchestrator for DeepSeek Harness with selective recursive subagent permissions, anti-pollution firewall, checkpoint recovery, and native sidebar dashboard.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "client.js",
+    "cordis.patch.yml",
+    "package.json",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "check": "node --check lib/index.js && node --check client.js"
+  },
+  "author": "yeye45",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yeye45/dsh-cluster.git"
+  },
+  "homepage": "https://github.com/yeye45/dsh-cluster#readme",
+  "bugs": {
+    "url": "https://github.com/yeye45/dsh-cluster/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "multi-agent",
+    "orchestrator",
+    "subagent",
+    "cluster",
+    "planner"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ],
+      "immediately": true
+    },
+    "install": {
+      "preferred": "tarball",
+      "tarball": "https://github.com/yeye45/dsh-cluster/archive/refs/heads/main.tar.gz"
+    }
+  }
+}

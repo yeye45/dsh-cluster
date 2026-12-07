@@ -1,0 +1,66 @@
+# `dsh-cluster`
+
+基于 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/dsh) 的 **Host 层按会话叠加（Session Overlay）** 异步分层多代理集群插件。零外部 npm 依赖，默认对旧会话完全无感，可无缝叠加在 `standard`、`redteam`、`darkroom` 等任意已有 Preset 之上。
+
+## 核心特性
+
+- **前台 `Main` 绝不阻塞，后台 `Plan` 独立持续调度**
+  - `Main` 与 `Plan` 通过异步 Inbox + 共享状态板解耦：前台随时聊需求、问进度、发中途变更，毫秒返回不卡顿；
+  - 也提供 **合体直连模式（`unified-direct`）**，不需要分离时可一键切换。
+- **可控递归子代理权限树**
+  - 普通 `Worker` 为叶子节点，物理拦截派生工具；
+  - 特殊角色（如 `Reviewer` 复核验证、`Archivist` 整理归档）允许在 `maxDepth` 与 `allowedChildren` 白名单内继续派生下级子代理；
+  - 支持用户自由新增自定义角色。
+- **按角色模型与思考强度策略（锁定 / 候选池 / 区间）**
+  - 自动读取本机 DSH 已配置的 Provider、Model 与每个模型真实支持的 `reasoningEfforts`；
+  - 每个角色支持 **继承 / 固定锁定 / 候选池范围**，思考强度支持 **继承 / 固定档位 / `min ~ max` 区间（自动夹逼或拒绝）**，支持全局默认与单会话覆盖。
+- **架构模板与硬门禁**
+  - 内置 4 套开箱模板：`async-standard`、`async-strict-review`（强制 `Reviewer` 独立盲审通过才允许结单）、`unified-direct`、`redteam-async`；
+  - 支持并发子代理上限（`maxConcurrent`）与总派生上限（`maxTotalNodes`）。
+- **Prompt Cache 友好 + 热子代理复用 + 作用域经验隔离**
+  - System Prompt 保持 **100% 静态不变**，不把动态状态/经验拼入系统前缀，保住 KV Cache 命中率；
+  - 提供 `cluster_reuse` 复用 `done/idle` 同领域热子代理（接近压缩阈值或多次压缩时自动提醒换新）；
+  - 经验按作用域隔离（默认 `plan_only`，`Reviewer` 强制盲审不继承 `Worker` 过程经验），按需挂载或按需检索。
+- **抗污染防火墙 + 外科手术式恢复**
+  - 拦截子代理拒答/风控原文，绝不向上反毒 `Plan` 和 `Main`；
+  - 支持撤回未消费 Inbox、单节点作废/重派、独立重置 `Plan`、退出二次确认与交接摘要回填；
+  - 会话分叉（Fork）默认隔离不串台，支持 **全新开启 / 回滚分叉前干净检查点 / 过继接管原健康 `Plan`**；
+  - 支持 `Main` 纠偏快车道（`directive`）与右侧栏应急直插纠偏（自动同步通知 `Plan` & `Main`）。
+- **原生 DSH UI**
+  - 会话顶栏 `集群: 关` 开关胶囊 + 可拖动/一键靠左靠右停靠的「Agent 集群控制台」（代理树、经验板、Inbox/检查点、角色与模型），与 `dsh-purge`、`dsh-prompt-scope`、`dsh-pocket`、`dsh-context` 等插件零冲突共存。
+
+## 安装
+
+### 方式 1：本地开发链接（推荐）
+
+在目标 DSH profile（如 `~/.dsh/profiles/desktop/package.json`）的 `dependencies` 中加入：
+
+```json
+"dsh-cluster": "link:/path/to/dsh-cluster"
+```
+
+并在同文件的 `dsh.profile.bundles` 末尾加入 `"dsh-cluster"`，执行一次 `pnpm install` 后重启 DSH。
+
+### 方式 2：从 GitHub 安装
+
+```bash
+dsh plugin --profile desktop add https://github.com/yeye45/dsh-cluster/archive/refs/heads/main.tar.gz
+```
+
+## 使用
+
+- 点击会话右上角顶栏的 **`集群: 关`** 胶囊打开 **「Agent 集群控制台」**，选择架构模板后点击 **`开启集群`**；
+- 或在聊天框使用零 token 斜杠命令：
+  - `/cluster on [async-standard|async-strict-review|unified-direct|redteam-async]`
+  - `/cluster off` / `/cluster drain` / `/cluster status` / `/cluster reset-plan`
+
+## 测试
+
+```bash
+npm test
+npm run check
+```
+
+## License
+
+MIT © yeye45

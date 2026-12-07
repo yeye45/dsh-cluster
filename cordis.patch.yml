@@ -1,0 +1,4 @@
+# Bundle patch for dsh-cluster: inserts the Host-plane cluster orchestrator plugin.
+- insert:
+    - id: dsh-cluster
+      name: 'dsh-cluster'
