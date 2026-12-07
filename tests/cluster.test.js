@@ -150,8 +150,42 @@ test('unified-direct template (Main+Plan combined), concurrency cap, and strict 
     assert.equal(blockedFinal.ok, false);
     assert.equal(blockedFinal.blocked, true);
 
-    // Finish w1 so concurrency slot frees up, then spawn & pass reviewer
+    // Finish w1 so a reviewer can use the freed concurrency slot.
     h.orchestrator.recordSubagentCompletion({ mainSessionId: 'u1', nodeId: w1.nodeId, rawText: '完成任务 1' });
+
+    // A normal reviewer summary without an explicit decision must not pass the gate.
+    const incompleteReview = await h.orchestrator.spawnSubagent({ callerSessionId: 'u1', role: 'reviewer', prompt: '独立盲审' });
+    assert.equal(incompleteReview.ok, true);
+    h.orchestrator.recordSubagentCompletion({
+      mainSessionId: 'u1',
+      nodeId: incompleteReview.nodeId,
+      rawText: '复核报告：发现两项建议，已提交总结。',
+    });
+    const blockedWithoutDecision = h.orchestrator.recordCheckpoint({
+      mainSessionId: 'u1',
+      summary: '缺少明确复核结论',
+      final: true,
+    });
+    assert.equal(blockedWithoutDecision.ok, false);
+    assert.equal(blockedWithoutDecision.blocked, true);
+
+    const failedReview = await h.orchestrator.spawnSubagent({ callerSessionId: 'u1', role: 'reviewer', prompt: '独立盲审' });
+    assert.equal(failedReview.ok, true);
+    h.orchestrator.recordSubagentCompletion({
+      mainSessionId: 'u1',
+      nodeId: failedReview.nodeId,
+      rawText: '复核发现阻断项。',
+      reviewPassed: false,
+    });
+    const blockedAfterFailure = h.orchestrator.recordCheckpoint({
+      mainSessionId: 'u1',
+      summary: '复核未通过',
+      final: true,
+    });
+    assert.equal(blockedAfterFailure.ok, false);
+    assert.equal(blockedAfterFailure.blocked, true);
+
+    // Spawn & pass a reviewer explicitly.
     const rev = await h.orchestrator.spawnSubagent({ callerSessionId: 'u1', role: 'reviewer', prompt: '独立盲审' });
     assert.equal(rev.ok, true);
     h.orchestrator.recordSubagentCompletion({
@@ -271,6 +305,85 @@ test('directive fast-track and emergency directIntervene sync back to Plan & Mai
   } finally {
     h.cleanup();
   }
+});
+
+test('overlapping instructions share one Plan startup and both reach the same session', async t => {
+  const h = createHarness();
+  t.after(h.cleanup);
+  h.orchestrator.enableCluster({ mainSessionId: 'main' });
+  const spawn = h.orchestrator.runtime.spawnSubagent;
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  h.orchestrator.runtime.spawnSubagent = async options => {
+    started.resolve();
+    await finish.promise;
+    return spawn(options);
+  };
+
+  try {
+    const first = await h.orchestrator.sendToPlan({ mainSessionId: 'main', content: 'first' });
+    await started.promise;
+    const second = await h.orchestrator.sendToPlan({ mainSessionId: 'main', content: 'second' });
+    assert.equal(first.queued && second.queued, true);
+    assert.equal(h.store.getActiveSubNodes('main').length, 1);
+  } finally {
+    finish.resolve();
+    await h.orchestrator._lastWake;
+  }
+
+  assert.equal(h.spawned.length, 1);
+  assert.match(h.spawned[0].prompt, /first/);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].sessionId, h.spawned[0].sessionId);
+  assert.match(h.sent[0].msg, /second/);
+});
+
+test('a queued instruction starts a replacement after the previous Plan becomes unreachable', async t => {
+  const h = createHarness();
+  t.after(h.cleanup);
+  h.orchestrator.enableCluster({ mainSessionId: 'main' });
+  await h.orchestrator.sendToPlan({ mainSessionId: 'main', content: 'first' });
+  await h.orchestrator._lastWake;
+  const first = h.spawned[0];
+
+  h.orchestrator.runtime.sendToSubagent = async () => { throw new Error('Plan session unavailable'); };
+  await Promise.all([
+    h.orchestrator.sendToPlan({ mainSessionId: 'main', content: 'retry from inbox' }),
+    h.orchestrator.sendToPlan({ mainSessionId: 'main', content: 'start replacement' }),
+  ]);
+  await h.orchestrator._lastWake;
+
+  assert.equal(h.store.getCluster('main').nodes[first.nodeId].status, 'failed');
+  assert.equal(h.spawned.length, 2);
+  assert.match(h.spawned[1].prompt, /start replacement/);
+  assert.equal(h.store.getCluster('main').inbox.filter(item => item.status === 'pending').length, 3);
+});
+
+test('failed worker starts release the slot and leave retryable capacity after reload', async t => {
+  const h = createHarness();
+  t.after(h.cleanup);
+  const { cluster } = h.orchestrator.enableCluster({
+    mainSessionId: 'main',
+    templateId: 'unified-direct',
+    policyOverrides: { maxConcurrent: 1, maxTotalNodes: 1 },
+  });
+  const spawn = h.orchestrator.runtime.spawnSubagent;
+  const options = { callerSessionId: 'main', role: 'worker', prompt: 'Process document' };
+
+  h.orchestrator.runtime.spawnSubagent = async () => { throw new Error('host refused'); };
+  await assert.rejects(h.orchestrator.spawnSubagent(options), /host refused/);
+  h.orchestrator.runtime.spawnSubagent = async () => ({});
+  await assert.rejects(h.orchestrator.spawnSubagent(options), /DSH 未返回子代理会话 ID/);
+  assert.equal(h.store.getActiveWorkerNodes('main').length, 0);
+  assert.deepEqual(Object.values(cluster.nodes).filter(node => node.status === 'failed')
+    .map(node => node.errorReason), ['host refused', 'DSH 未返回子代理会话 ID']);
+
+  const orphan = h.store.registerNode('main', { role: 'worker', depth: 1 });
+  const reopened = new ClusterStore(h.dir);
+  assert.equal(reopened.getCluster('main').nodes[orphan.id].status, 'failed');
+  assert.equal(reopened.getActiveWorkerNodes('main').length, 0);
+  const restarted = new ClusterOrchestrator(reopened, { spawnSubagent: spawn });
+  assert.equal((await restarted.spawnSubagent(options)).ok, true);
 });
 
 test('regression: anti-pollution, redteam inheritance, graceful exit, and fork adoption', async () => {
