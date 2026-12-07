@@ -278,3 +278,124 @@ test('DSH host enforces the split flow and routes through real activation contra
   assert.equal(masks.has(main.id), false);
   assert.equal(guard({ name: 'pwsh', agent: main }), undefined);
 });
+
+test('strict hierarchical encapsulation keeps grandchild reports out of Plan inbox and wait', { timeout: 5000 }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-cluster-hier-'));
+  const effects = [];
+  t.after(() => {
+    for (const dispose of effects.reverse()) dispose?.();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const agents = new Map();
+  const handlers = new Map();
+  const registrations = new Map();
+  const starts = [];
+  const planActivated = Promise.withResolvers();
+
+  function addAgent(id, header = {}) {
+    const agent = {
+      id,
+      status: 'running',
+      session: { id, header },
+      ctx: { tools: { restrict: () => () => {} } },
+    };
+    agents.set(id, agent);
+    for (const handler of handlers.get('agent/created') || []) handler({ agent, source: 'startup' });
+    return agent;
+  }
+
+  const main = addAgent('main');
+  const subagents = {
+    async startActivation(spec) {
+      const role = spec.label.slice('cluster:'.length);
+      const child = addAgent(spec.childId, { parentSession: spec.parent.id, origin: 'subagent' });
+      starts.push({ spec, child, role });
+      if (role === 'plan') planActivated.resolve(child);
+      return { childId: child.id, result: new Promise(() => {}) };
+    },
+    async sendMessage() { return { messageId: 'm-1' }; },
+    interrupt() {},
+  };
+  const ctx = {
+    get: name => name === 'subagents' ? subagents : undefined,
+    on(name, listener) {
+      if (!handlers.has(name)) handlers.set(name, new Set());
+      handlers.get(name).add(listener);
+      return () => handlers.get(name).delete(listener);
+    },
+    effect(factory) { effects.push(factory()); },
+    agents: { list: () => [...agents.values()], get: id => agents.get(id) },
+    systemPrompt: { section: () => () => {} },
+    commands: { register() {} },
+    webServer: { register() {} },
+    tools: {
+      guard: () => () => {},
+      view: () => ({ restrictableNames: new Set(registrations.keys()) }),
+      register(tool, { when }) { registrations.set(tool.name, { tool, when }); },
+    },
+  };
+
+  const { orchestrator } = apply(ctx, { homeDir: home, dshHome: home });
+  const invoke = (agent, name, args) => registrations.get(name).tool.execute(args, { agent, name });
+
+  orchestrator.enableCluster({
+    mainSessionId: main.id,
+    templateId: 'async-strict-review',
+    roleOverrides: { reviewer: { canSpawn: true, maxDepth: 3, allowedChildren: ['worker'] } },
+  });
+  await invoke(main, 'cluster_send_plan', { content: 'Run deep review' });
+  const plan = await planActivated.promise;
+  await invoke(plan, 'cluster_inbox_pull', {});
+
+  const directWorker = await invoke(plan, 'cluster_spawn', { role: 'worker', prompt: 'Prepare artifact' });
+  assert.equal(directWorker.ok, true);
+  assert.equal((await invoke(starts.at(-1).child, 'cluster_report', { summary: 'Artifact ready' })).status, 'done');
+  await invoke(plan, 'cluster_inbox_pull', {});
+
+  const rev = await invoke(plan, 'cluster_spawn', { role: 'reviewer', prompt: 'Audit artifact' });
+  assert.equal(rev.ok, true);
+  const reviewerAgent = starts.at(-1).child;
+
+  const grand = await invoke(reviewerAgent, 'cluster_spawn', { role: 'worker', prompt: 'Verify checksum' });
+  assert.equal(grand.ok, true);
+  assert.equal(grand.depth, 3);
+  const grandAgent = starts.at(-1).child;
+  assert.equal(starts.at(-1).spec.parent, reviewerAgent);
+
+  // Plan cannot directly wait on a grandchild
+  const badWait = await invoke(plan, 'cluster_wait', { nodeIds: [grand.nodeId] });
+  assert.equal(badWait.ok, false);
+
+  // Reviewer cannot control Plan's direct worker outside its own subtree
+  const badControl = await invoke(reviewerAgent, 'cluster_node_control', { nodeId: directWorker.nodeId, action: 'cancel' });
+  assert.equal(badControl.ok, false);
+
+  // Plan waits without nodeIds: should only track direct children (reviewer), not grandchild
+  let waitSettled = false;
+  const waiting = invoke(plan, 'cluster_wait', { timeoutMs: 30000 }).then(res => {
+    waitSettled = true;
+    return res;
+  });
+
+  // Grandchild completes -> updates status/tree, does NOT leak into Plan inbox or wake Plan
+  assert.equal((await invoke(grandAgent, 'cluster_report', { summary: 'Checksum verified' })).status, 'done');
+  await setImmediate();
+  assert.equal(waitSettled, false, 'grandchild completion must not wake Plan cluster_wait');
+  assert.deepEqual((await invoke(plan, 'cluster_inbox_pull', {})).messages, []);
+
+  // Plan cannot cross-level reuse a grandchild
+  const badReuse = await invoke(plan, 'cluster_reuse', { nodeId: grand.nodeId, prompt: 'Reuse grandchild' });
+  assert.equal(badReuse.ok, false);
+  assert.equal(badReuse.blocked, true);
+
+  // Reviewer completes -> Plan wakes with ONLY reviewer's structured result
+  assert.equal((await invoke(reviewerAgent, 'cluster_report', { summary: 'Audit passed', reviewPassed: true })).status, 'done');
+  const finished = await waiting;
+  assert.equal(finished.outcome, 'worker_finished');
+  assert.deepEqual(finished.workers.map(w => w.nodeId), [rev.nodeId]);
+  const pulled = await invoke(plan, 'cluster_inbox_pull', { ackIds: finished.messageIds });
+  assert.equal(pulled.messages.length, 1);
+  assert.equal(pulled.messages[0].result.nodeId, rev.nodeId);
+  assert.equal(pulled.messages[0].result.reviewPassed, true);
+});
