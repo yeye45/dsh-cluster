@@ -33,7 +33,11 @@ window.__ModuleLoader__.load({
 .dc-stat{padding:6px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));
   background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.05));min-width:68px}
 .dc-stat-k{font-size:11px;color:var(--dsw-alias-label-secondary,#71717a)}
-.dc-stat-v{font-size:15px;font-weight:600}
+.dc-stat-v{font-size:15px;font-weight:600;display:flex;align-items:center;gap:5px}
+.dc-mini-btn{width:20px;height:20px;padding:0;display:inline-flex;align-items:center;justify-content:center;
+  border-radius:6px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.3));
+  background:var(--dsw-alias-bg-layer-0,transparent);color:inherit;font-size:13px;line-height:1;cursor:pointer}
+.dc-mini-btn:hover{border-color:var(--dsw-alias-brand-primary,#2563eb);color:var(--dsw-alias-brand-primary,#2563eb)}
 .dc-dot{width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#9ca3af);display:inline-block;flex:none}
 .dc-dot.on{background:#10b981;box-shadow:0 0 0 3px rgba(16,185,129,.18)}
 .dc-dot.warn{background:#f59e0b}
@@ -199,7 +203,27 @@ window.__ModuleLoader__.load({
       };
 
       const enabled = Boolean(snap?.enabled);
-      const pol = snap?.policy || {};
+      const curTplObj = templates.find((t) => t.id === selectedTpl) || templates[0] || {};
+      const pol = enabled ? (snap?.policy || {}) : curTplObj;
+      const curMaxConcurrent = Number(pol.maxConcurrent || 3);
+
+      const adjustMaxConcurrent = (delta) => {
+        const next = Math.max(1, Math.min(20, curMaxConcurrent + delta));
+        if (next === curMaxConcurrent) return;
+        if (enabled && sessionId) {
+          runAction({ op: 'setTemplate', templateId: snap?.templateId || selectedTpl, policyOverrides: { maxConcurrent: next } });
+        } else {
+          runAction({ op: 'upsertTemplate', template: { ...curTplObj, id: curTplObj.id || selectedTpl, maxConcurrent: next } });
+        }
+      };
+
+      const toggleRequireReview = (checked) => {
+        if (enabled && sessionId) {
+          runAction({ op: 'setTemplate', templateId: snap?.templateId || selectedTpl, policyOverrides: { requireReview: checked } });
+        } else {
+          runAction({ op: 'upsertTemplate', template: { ...curTplObj, id: curTplObj.id || selectedTpl, requireReview: checked } });
+        }
+      };
 
       const renderControlBar = () => {
         if (!sessionId) {
@@ -299,25 +323,34 @@ window.__ModuleLoader__.load({
         return h(
           'div',
           { className: 'dc-card' },
-          h(
-            'div',
-            { className: 'dc-row' },
-            h('span', { className: 'dc-dot on' }),
-            h('strong', null, `${pol.topology === 'unified' ? '合体直连模式' : 'Main / Plan 异步分离'} · Preset: ${snap.preset}`),
-            h('span', { className: 'dc-badge' }, `并发 ${snap.activeWorkerCount || 0}/${pol.maxConcurrent || 3}`),
-            pol.requireReview && h('span', { className: 'dc-badge' }, '强制复核门禁'),
-            h('span', { className: 'dc-spacer' }),
-            pol.topology !== 'unified' &&
-              h('button', { className: 'dc-btn', onClick: () => runAction({ op: 'resetPlan' }) }, '重置 Plan'),
             h(
-              'button',
-              {
-                className: 'dc-btn danger',
-                onClick: () => runAction({ op: 'exit', strategy: 'cancel', force: false }),
-              },
-              '退出集群'
-            )
-          ),
+              'div',
+              { className: 'dc-row' },
+              h('span', { className: 'dc-dot on' }),
+              h('strong', null, `${pol.topology === 'unified' ? '合体直连模式' : 'Main / Plan 异步分离'} · Preset: ${snap.preset}`),
+              h('span', { className: 'dc-badge' }, `并发 ${snap.activeWorkerCount || 0}/${curMaxConcurrent}`),
+              h(
+                'label',
+                { className: 'dc-row dc-muted', style: { cursor: 'pointer', gap: 4 } },
+                h('input', {
+                  type: 'checkbox',
+                  checked: Boolean(pol.requireReview),
+                  onChange: (e) => toggleRequireReview(e.target.checked),
+                }),
+                '强制复核'
+              ),
+              h('span', { className: 'dc-spacer' }),
+              pol.topology !== 'unified' &&
+                h('button', { className: 'dc-btn', onClick: () => runAction({ op: 'resetPlan' }) }, '重置 Plan'),
+              h(
+                'button',
+                {
+                  className: 'dc-btn danger',
+                  onClick: () => runAction({ op: 'exit', strategy: 'cancel', force: false }),
+                },
+                '退出集群'
+              )
+            ),
           exitPrompt &&
             h(
               'div',
@@ -736,7 +769,18 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'dc-stats' },
               h('div', { className: 'dc-stat' }, h('div', { className: 'dc-stat-k' }, '状态'), h('div', { className: 'dc-stat-v' }, enabled ? '运行中' : '未开启')),
-              h('div', { className: 'dc-stat' }, h('div', { className: 'dc-stat-k' }, '活跃子代理'), h('div', { className: 'dc-stat-v' }, `${snap?.activeWorkerCount || 0}/${pol.maxConcurrent || 3}`)),
+              h(
+                'div',
+                { className: 'dc-stat' },
+                h('div', { className: 'dc-stat-k' }, '活跃子代理（上限可调）'),
+                h(
+                  'div',
+                  { className: 'dc-stat-v' },
+                  h('span', null, `${snap?.activeWorkerCount || 0} / ${curMaxConcurrent}`),
+                  h('button', { type: 'button', className: 'dc-mini-btn', title: '减少并发上限', onClick: () => adjustMaxConcurrent(-1) }, '−'),
+                  h('button', { type: 'button', className: 'dc-mini-btn', title: '增加并发上限', onClick: () => adjustMaxConcurrent(1) }, '+')
+                )
+              ),
               h('div', { className: 'dc-stat' }, h('div', { className: 'dc-stat-k' }, '经验 / 检查点'), h('div', { className: 'dc-stat-v' }, `${(snap?.lessons || []).length} / ${(snap?.checkpoints || []).length}`)),
               h('button', { className: 'dc-btn', onClick: refresh }, '刷新')
             )
