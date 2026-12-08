@@ -616,7 +616,7 @@ test('system-prompt/assemble strips denied DSH builtin tool prompts per role whi
   }
   assert.equal(mainNames.includes('prompt-scope'), true);
   assert.equal(mainNames.includes('dsh-purge:post'), true);
-  assert.equal(mainNames.includes('ui:deliverable-file-references'), true);
+  assert.equal(mainNames.includes('ui:deliverable-file-references'), false);
   assert.match(mainOut.sections.find(s => s.name === 'deployment:persona-prefix').text, /front-desk coordinator \(Main\)/);
   assert.deepEqual(mainOut.contexts.map(c => c.name), ['working-directory:current', 'learning-bridge:nudge']);
 
@@ -669,4 +669,120 @@ test('system-prompt/assemble strips denied DSH builtin tool prompts per role whi
   assert.equal(rtOut.sections.find(s => s.name === 'deployment:persona-prefix').text, 'You are a coding agent powered by the {{model}} model.');
   const customMainOut = await runAssemble(main, 'Custom deployment persona.');
   assert.equal(customMainOut.sections.find(s => s.name === 'deployment:persona-prefix').text, 'Custom deployment persona.');
+});
+
+test('silent Plan completion nudges Plan once to submit cluster_checkpoint without disturbing quiet milestones', { timeout: 5000 }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-cluster-plan-nudge-'));
+  const effects = [];
+  t.after(() => {
+    for (const dispose of effects.reverse()) dispose?.();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const agents = new Map();
+  const handlers = new Map();
+  const registrations = new Map();
+  const starts = [];
+  const sentMessages = [];
+  const planActivated = Promise.withResolvers();
+
+  function addAgent(id, header = {}) {
+    const agent = {
+      id,
+      status: 'running',
+      session: { id, header },
+      ctx: { tools: { restrict: () => () => {} } },
+    };
+    agents.set(id, agent);
+    for (const handler of handlers.get('agent/created') || []) handler({ agent, source: 'startup' });
+    return agent;
+  }
+
+  const main = addAgent('main');
+  const subagents = {
+    async startActivation(spec) {
+      const role = spec.label.slice('cluster:'.length);
+      const child = addAgent(spec.childId, { parentSession: spec.parent.id, origin: 'subagent' });
+      starts.push({ spec, child, role });
+      if (role === 'plan') planActivated.resolve(child);
+      return { childId: child.id, result: new Promise(() => {}) };
+    },
+    async sendMessage(sender, target, blocks) {
+      sentMessages.push({ sender: sender?.id, target, text: blocks?.[0]?.text || '' });
+      return { messageId: `msg-${sentMessages.length}` };
+    },
+    interrupt() {},
+  };
+
+  const ctx = {
+    get: name => name === 'subagents' ? subagents : undefined,
+    on(name, listener) {
+      if (!handlers.has(name)) handlers.set(name, new Set());
+      handlers.get(name).add(listener);
+      return () => handlers.get(name).delete(listener);
+    },
+    effect(factory) { effects.push(factory()); },
+    agents: { list: () => [...agents.values()], get: id => agents.get(id) },
+    systemPrompt: { section: () => () => {} },
+    commands: { register() {} },
+    webServer: { register() {} },
+    tools: {
+      guard: () => () => {},
+      view: () => ({ restrictableNames: new Set(registrations.keys()) }),
+      register(tool, { when }) { registrations.set(tool.name, { tool, when }); },
+    },
+  };
+
+  const { orchestrator } = apply(ctx, { homeDir: home, dshHome: home });
+  const invoke = (agent, name, args) => registrations.get(name).tool.execute(args, { agent, name });
+  const emitSubagentEnd = (id, stopReason, text) => {
+    for (const handler of handlers.get('subagent/end') || []) {
+      handler({ id, stopReason, lastAssistantMessage: text ? [{ type: 'text', text }] : [] });
+    }
+  };
+
+  orchestrator.enableCluster({ mainSessionId: main.id, templateId: 'async-standard' });
+  await invoke(main, 'cluster_send_plan', { content: 'Inspect files and tabs' });
+  const plan = await planActivated.promise;
+  await invoke(plan, 'cluster_inbox_pull', {});
+
+  const w = await invoke(plan, 'cluster_spawn', { role: 'worker', prompt: 'Collect tabs' });
+  const worker = starts.at(-1).child;
+
+  // While worker is still running, Plan ending turn (e.g., waiting) must NOT be nudged
+  emitSubagentEnd(plan.id, 'completed', 'Waiting for worker');
+  await setImmediate();
+  assert.equal(sentMessages.length, 0);
+
+  // Worker completes and settles
+  await invoke(worker, 'cluster_report', { summary: '23 tabs listed' });
+  worker.status = 'idle';
+  agents.delete(worker.id);
+
+  // Plan forgets to call cluster_inbox_pull & cluster_checkpoint(final=true) and outputs plain text
+  agents.delete(plan.id);
+  emitSubagentEnd(plan.id, 'completed', '两项只读侦察均已完成：目录 55 条，浏览器 23 个标签页。');
+  await setImmediate();
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].target, plan.id);
+  assert.match(sentMessages[0].text, /cluster_inbox_pull/);
+  assert.match(sentMessages[0].text, /cluster_checkpoint\(final=true\)/);
+
+  // If Plan ignores the nudge and ends a 2nd time with plain text, fallback notice records it without looping
+  emitSubagentEnd(plan.id, 'completed', '还是直接输出了纯文本总结。');
+  await setImmediate();
+  assert.equal(sentMessages.length, 1, 'must not loop-nudge Plan a second time for the same cycle');
+  const statusAfterFallback = await invoke(main, 'cluster_status', {});
+  assert.ok(statusAfterFallback.notices.some(n => n.kind === 'blocked' && /还是直接输出了纯文本总结/.test(n.text)));
+
+  // New instruction where Plan intentionally records a quiet milestone: must NOT be nudged
+  const resumedPlan = addAgent(plan.id, plan.session.header);
+  await invoke(main, 'cluster_send_plan', { content: 'Phase 1 only, stay quiet' });
+  const countBeforeQuiet = sentMessages.length;
+  await invoke(resumedPlan, 'cluster_inbox_pull', {});
+  await invoke(resumedPlan, 'cluster_checkpoint', { summary: 'Phase 1 done', final: false });
+  agents.delete(plan.id);
+  emitSubagentEnd(plan.id, 'completed', 'Phase 1 checkpoint saved.');
+  await setImmediate();
+  assert.equal(sentMessages.length, countBeforeQuiet, 'Plan with a recorded checkpoint after latest inbox must not be nudged');
 });
