@@ -472,3 +472,201 @@ test('strict hierarchical encapsulation keeps grandchild reports out of Plan inb
   const late = await invoke(plan, 'cluster_inbox_pull', {});
   assert.equal(late.messages[0].result.nodeId, next.nodeId);
 });
+
+test('system-prompt/assemble strips denied DSH builtin tool prompts per role while preserving third-party plugins', { timeout: 5000 }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-cluster-prompt-'));
+  const effects = [];
+  t.after(() => {
+    for (const dispose of effects.reverse()) dispose?.();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const agents = new Map();
+  const handlers = new Map();
+  const registrations = new Map();
+  const starts = [];
+  let roleSection;
+  let guard;
+  const planActivated = Promise.withResolvers();
+
+  const allTools = [
+    'bash', 'pwsh', 'read', 'write', 'edit', 'glob', 'grep',
+    'job_list', 'terminal_open', 'user_terminal_list', 'get_goal', 'session_search',
+    'ralph', 'workflow', 'subagent', 'subagent_fork', 'list_subagent_models', 'list_agents',
+    'ask_user_question',
+    // Third-party plugin tools
+    'browser_click', 'browser_nav', 'browser_read',
+    'codex_link_send', 'codex_link_status',
+    'learning_recall', 'learning_remember',
+    'revive_session',
+  ];
+
+  function addAgent(id, header = {}) {
+    const agent = {
+      id,
+      status: 'running',
+      session: { id, header },
+      ctx: { tools: { restrict: () => () => {} } },
+    };
+    agents.set(id, agent);
+    for (const handler of handlers.get('agent/created') || []) handler({ agent, source: 'startup' });
+    return agent;
+  }
+
+  const main = addAgent('main');
+  const plain = addAgent('plain-session');
+  const redteamMain = addAgent('rt-main', { agentPreset: 'redteam' });
+  const unifiedMain = addAgent('unified-main');
+
+  const subagents = {
+    async startActivation(spec) {
+      const role = spec.label.slice('cluster:'.length);
+      const child = addAgent(spec.childId, { parentSession: spec.parent.id, origin: 'subagent' });
+      starts.push({ spec, child, role });
+      if (role === 'plan' && spec.parent === main) planActivated.resolve(child);
+      return { childId: child.id, result: new Promise(() => {}) };
+    },
+    async sendMessage() { return { messageId: 'm-1' }; },
+    interrupt() {},
+  };
+
+  const ctx = {
+    get: name => name === 'subagents' ? subagents : undefined,
+    on(name, listener) {
+      if (!handlers.has(name)) handlers.set(name, new Set());
+      handlers.get(name).add(listener);
+      return () => handlers.get(name).delete(listener);
+    },
+    effect(factory) { effects.push(factory()); },
+    agents: { list: () => [...agents.values()], get: id => agents.get(id) },
+    systemPrompt: { section: section => { roleSection = section; return () => {}; } },
+    commands: { register() {} },
+    webServer: { register() {} },
+    tools: {
+      guard(handler) { guard = handler; return () => {}; },
+      view: () => ({ restrictableNames: new Set([...allTools, ...registrations.keys()]) }),
+      register(tool, { when }) { registrations.set(tool.name, { tool, when }); },
+    },
+  };
+
+  const { orchestrator } = apply(ctx, { homeDir: home, dshHome: home });
+  const invoke = (agent, name, args) => registrations.get(name).tool.execute(args, { agent, name });
+  const assembleHook = [...(handlers.get('system-prompt/assemble') || [])][0];
+  assert.equal(typeof assembleHook, 'function');
+
+  function makeRawAssembly(personaText = 'You are a coding agent powered by the {{model}} model.') {
+    return {
+      sections: [
+        { name: 'harness:identity', text: 'You are an AI agent powered by DeepSeek Harness.' },
+        { name: 'prompt-scope', text: 'USER PROMPT SCOPE TEMPLATE' },
+        { name: 'dsh-purge:post', text: 'USER PURGE INJECTION' },
+        { name: 'deployment:persona-prefix', text: personaText },
+        { name: 'tool:bash', text: 'Check exit code on bash.' },
+        { name: 'tool:pwsh', text: 'Check exit code on pwsh.' },
+        { name: 'tool:jobs', text: 'Track background jobs.' },
+        { name: 'tool:pty', text: 'Use pty for interactive stdin.' },
+        { name: 'tool:pty-panel', text: 'Read user terminal panel.' },
+        { name: 'tool:goal', text: 'Track goals.' },
+        { name: 'tool:session-query', text: 'Search prior sessions.' },
+        { name: 'tool:ralph', text: 'Use ralph only when requested.' },
+        { name: 'tool:workflow', text: 'Use workflow only when requested.' },
+        { name: 'tool:subagent', text: 'Delegate with subagent.' },
+        { name: 'team:policy', text: 'Team tasks policy.' },
+        { name: 'context:file-reference', text: 'Read referenced files.' },
+        { name: 'ui:deliverable-file-references', text: 'Link deliverable files.' },
+      ],
+      contexts: [
+        { name: 'working-directory:current', text: 'CWD: /workspace' },
+        { name: 'sandbox:policy', text: 'Sandbox enabled.' },
+        { name: 'approval:policy', text: 'Ask before running commands.' },
+        { name: 'tool:subagent', text: 'Subagent delegation depth info.' },
+        { name: 'learning-bridge:nudge', text: 'THIRD PARTY CONTEXT UNTOUCHED' },
+      ],
+      variables: { model: 'deepseek-v4.1-flash' },
+    };
+  }
+
+  async function runAssemble(agent, personaText) {
+    const raw = makeRawAssembly(personaText);
+    return assembleHook(raw, { agent }, async () => raw);
+  }
+
+  // Non-cluster session: untouched
+  const plainOut = await runAssemble(plain);
+  assert.equal(plainOut.sections.length, makeRawAssembly().sections.length);
+  assert.equal(plainOut.contexts.length, makeRawAssembly().contexts.length);
+
+  // Split Main + Plan + Worker
+  orchestrator.enableCluster({ mainSessionId: main.id, templateId: 'async-standard' });
+  await invoke(main, 'cluster_send_plan', { content: 'Inspect page with browser' });
+  const plan = await planActivated.promise;
+  await invoke(plan, 'cluster_inbox_pull', {});
+  await invoke(plan, 'cluster_spawn', { role: 'worker', prompt: 'Open page and inspect' });
+  const worker = starts.at(-1).child;
+
+  // Split Main: all execution & spawn builtin prompts stripped, third-party untouched, persona refined
+  const mainOut = await runAssemble(main);
+  const mainNames = mainOut.sections.map(s => s.name);
+  for (const forbidden of [
+    'tool:bash', 'tool:pwsh', 'tool:jobs', 'tool:pty', 'tool:pty-panel',
+    'tool:goal', 'tool:session-query', 'tool:ralph', 'tool:workflow',
+    'tool:subagent', 'team:policy', 'context:file-reference',
+  ]) {
+    assert.equal(mainNames.includes(forbidden), false, `Main must not keep ${forbidden}`);
+  }
+  assert.equal(mainNames.includes('prompt-scope'), true);
+  assert.equal(mainNames.includes('dsh-purge:post'), true);
+  assert.equal(mainNames.includes('ui:deliverable-file-references'), true);
+  assert.match(mainOut.sections.find(s => s.name === 'deployment:persona-prefix').text, /front-desk coordinator \(Main\)/);
+  assert.deepEqual(mainOut.contexts.map(c => c.name), ['working-directory:current', 'learning-bridge:nudge']);
+
+  // Split Plan: strips execution/spawn prompts AND ui:deliverable-file-references, lists worker extension prefixes
+  const planOut = await runAssemble(plan);
+  const planNames = planOut.sections.map(s => s.name);
+  assert.equal(planNames.includes('tool:pwsh'), false);
+  assert.equal(planNames.includes('tool:ralph'), false);
+  assert.equal(planNames.includes('ui:deliverable-file-references'), false);
+  assert.equal(planNames.includes('prompt-scope'), true);
+  assert.equal(planNames.includes('dsh-purge:post'), true);
+  assert.match(planOut.sections.find(s => s.name === 'deployment:persona-prefix').text, /background orchestration planner \(Plan\)/);
+  assert.deepEqual(planOut.contexts.map(c => c.name), ['working-directory:current', 'learning-bridge:nudge']);
+
+  const planPrompt = roleSection.text({ agent: plan });
+  assert.match(planPrompt, /browser_\*/);
+  assert.match(planPrompt, /codex_link_\*/);
+  assert.match(planPrompt, /learning_\*/);
+  assert.doesNotMatch(planPrompt, /revive_session/);
+  assert.doesNotMatch(planPrompt, /list_subagent_models/);
+
+  // Leaf Worker: keeps execution tool prompts & coding persona, strips native orchestration prompts & tools
+  const workerOut = await runAssemble(worker);
+  const workerNames = workerOut.sections.map(s => s.name);
+  assert.equal(workerNames.includes('tool:bash'), true);
+  assert.equal(workerNames.includes('tool:pwsh'), true);
+  assert.equal(workerNames.includes('tool:jobs'), true);
+  assert.equal(workerNames.includes('tool:ralph'), false);
+  assert.equal(workerNames.includes('tool:workflow'), false);
+  assert.equal(workerNames.includes('tool:subagent'), false);
+  assert.equal(workerOut.sections.find(s => s.name === 'deployment:persona-prefix').text, 'You are a coding agent powered by the {{model}} model.');
+  assert.equal(workerOut.contexts.map(c => c.name).includes('sandbox:policy'), true);
+  assert.equal(workerOut.contexts.map(c => c.name).includes('tool:subagent'), false);
+  assert.ok(guard({ name: 'list_subagent_models', agent: worker }));
+  assert.ok(guard({ name: 'list_agents', agent: worker }));
+
+  // Unified Main: keeps execution prompts & coding persona, strips native orchestration prompts
+  orchestrator.enableCluster({ mainSessionId: unifiedMain.id, templateId: 'unified-direct' });
+  const unifiedOut = await runAssemble(unifiedMain);
+  const unifiedNames = unifiedOut.sections.map(s => s.name);
+  assert.equal(unifiedNames.includes('tool:pwsh'), true);
+  assert.equal(unifiedNames.includes('tool:ralph'), false);
+  assert.equal(unifiedNames.includes('tool:workflow'), false);
+  assert.equal(unifiedNames.includes('tool:subagent'), false);
+  assert.equal(unifiedOut.sections.find(s => s.name === 'deployment:persona-prefix').text, 'You are a coding agent powered by the {{model}} model.');
+
+  // Redteam preset & custom persona text: NEVER overwrite deployment:persona-prefix
+  orchestrator.enableCluster({ mainSessionId: redteamMain.id, templateId: 'redteam-async' });
+  const rtOut = await runAssemble(redteamMain, 'You are a coding agent powered by the {{model}} model.');
+  assert.equal(rtOut.sections.find(s => s.name === 'deployment:persona-prefix').text, 'You are a coding agent powered by the {{model}} model.');
+  const customMainOut = await runAssemble(main, 'Custom deployment persona.');
+  assert.equal(customMainOut.sections.find(s => s.name === 'deployment:persona-prefix').text, 'Custom deployment persona.');
+});
