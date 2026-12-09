@@ -49,7 +49,8 @@ dsh plugin --profile desktop add https://github.com/yeye45/dsh-cluster/archive/r
 
 ## 使用
 
-- 点击会话右上角顶栏的 **`集群: 关`** 胶囊打开 **「Agent 集群控制台」**，选择架构模板后点击 **`开启集群`**；
+- 在新会话首页打开 **「集群」** 菜单，直接选择模板或关闭集群。选中的模板会显示在菜单入口，发送第一条消息时启用，仅本次生效。
+- 在已有会话中打开 **「集群」** 标签页，选择模板后点击 **`开启集群模式`**。
 - 或在聊天框使用零 token 斜杠命令：
   - `/cluster on [async-standard|async-strict-review|unified-direct|redteam-async]`
   - `/cluster off` / `/cluster drain` / `/cluster status` / `/cluster reset-plan`

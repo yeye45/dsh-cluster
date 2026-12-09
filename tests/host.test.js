@@ -120,20 +120,34 @@ test('DSH host enforces the split flow and routes through real activation contra
   };
 
   const draft = addAgent('draft-created-before-arming', {});
-  assert.equal((await api({ op: 'armStatus' })).armedNextSession, null);
-  await api({ op: 'armNext', enabled: true, once: true });
+  await api({ op: 'upsertTemplate', template: { id: 'draft-review', name: 'Draft review', requireReview: true } });
+  const initialArm = await api({ op: 'armStatus' });
+  assert.equal(initialArm.armedNextSession, null);
+  assert.equal(initialArm.defaultTemplateId, 'async-standard');
+  assert.ok(initialArm.templates.some(t => t.id === 'draft-review' && t.name === 'Draft review'));
+  const defaultArm = await api({ op: 'armNext', enabled: true, once: true });
+  assert.equal(defaultArm.armedNextSession.templateId, 'async-standard');
+  const selectedArm = await api({ op: 'armNext', enabled: true, templateId: 'draft-review', once: true });
+  assert.equal(selectedArm.armedNextSession.templateId, 'draft-review');
   const secondDraft = addAgent('unused-draft-created-after-arming', {});
   claim(observer, 2);
   claim(draft, 1, 'agent-instructions');
   claim(addAgent('ordinary-child', { parentSession: main.id, origin: 'subagent' }), 1);
-  assert.equal((await api({ op: 'armStatus' })).armedNextSession.once, true);
+  const pendingArm = await api({ op: 'armStatus' });
+  assert.equal(pendingArm.armedNextSession.once, true);
+  assert.equal(pendingArm.armedNextSession.templateId, 'draft-review');
   assert.equal(registrations.get('cluster_send_plan').when({ agent: draft }), false);
 
   claim(draft, 1);
   assert.equal(registrations.get('cluster_send_plan').when({ agent: draft }), true);
   assert.equal(masks.get(draft.id).includes('pwsh'), true);
   assert.match(roleSection.text({ agent: draft }), /当前角色：Main/);
-  assert.equal((await api({ op: 'armStatus' })).armedNextSession, null);
+  const draftSnapshot = (await api({ op: 'snapshot', sessionId: draft.id })).snapshot;
+  assert.equal(draftSnapshot.templateId, 'draft-review');
+  assert.equal(draftSnapshot.policy.requireReview, true);
+  const consumedArm = await api({ op: 'armStatus' });
+  assert.equal(consumedArm.armedNextSession, null);
+  assert.equal(consumedArm.defaultTemplateId, 'async-standard');
   claim(secondDraft, 1);
   assert.equal(registrations.get('cluster_send_plan').when({ agent: secondDraft }), false);
 

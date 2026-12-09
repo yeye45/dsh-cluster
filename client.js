@@ -11,11 +11,17 @@ window.__ModuleLoader__.load({
 
     const React = require('react');
     const h = React.createElement;
-    const { useState, useEffect, useCallback, useMemo, useRef } = React;
+    const { useState, useEffect, useCallback, useMemo, useRef, useId } = React;
 
     const inject = ['slots'];
     const API = '/api/dsh-cluster';
     const EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'max'];
+    const HERO_TEMPLATE_LABELS = new Map([
+      ['async-standard', '异步标准'],
+      ['async-strict-review', '严格复核'],
+      ['unified-direct', '合体直连'],
+      ['redteam-async', '红队异步'],
+    ]);
 
     const CSS = `
 .dc-page{width:100%;height:100%;overflow:auto;box-sizing:border-box;padding:16px 20px 64px;
@@ -77,23 +83,45 @@ window.__ModuleLoader__.load({
   border:1px dashed var(--dsw-alias-border-l1,rgba(128,128,128,.3));max-height:110px;overflow:auto}
 .dc-pool-item{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:2px 6px;border-radius:6px;
   background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.07));cursor:pointer}
-.dc-hero-chip{display:inline-flex;align-items:center;margin-right:6px}
-.dc-hero-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;font-size:12.5px;font-family:inherit;cursor:pointer;white-space:nowrap;
-  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.35));
-  background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08));
-  color:var(--dsw-alias-label-primary,#18181b)}
-.dc-hero-btn.on{border-color:var(--dsw-alias-brand-primary,#2563eb);
-  background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 12%,transparent);
-  color:var(--dsw-alias-brand-primary,#2563eb);font-weight:500}
+.dc-hero-chip{display:inline-flex;align-items:center;margin-right:6px;min-width:0;max-width:100%}
+.dc-hero-btn{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:min(190px,46vw);
+  min-height:28px;padding:0 10px;border-radius:999px;font:inherit;font-size:12px;line-height:1.2;
+  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.30));background:transparent;
+  color:var(--dsw-alias-label-primary,CanvasText);cursor:pointer;white-space:nowrap}
+.dc-hero-btn:hover,.dc-hero-btn[aria-expanded=true]{background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.10))}
+.dc-hero-btn[aria-disabled=true]{cursor:default;opacity:.75}
+.dc-hero-btn:focus-visible,.dc-hero-option:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:1px}
+.dc-hero-value{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-secondary,#71717a)}
+.dc-hero-btn.on .dc-hero-value{color:var(--dsw-alias-brand-primary,#2563eb);font-weight:600}
+.dc-hero-chevron{flex:none;width:5px;height:5px;margin:0 2px 3px 0;transform:rotate(45deg);
+  border:solid currentColor;border-width:0 1.4px 1.4px 0;opacity:.65}
+.dc-hero-menu{position:fixed;inset:auto;margin:0;width:min(310px,calc(100vw - 16px));box-sizing:border-box;
+  overflow:auto;overscroll-behavior:contain;padding:5px;border-radius:12px;
+  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));
+  background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);
+  box-shadow:0 8px 28px rgba(0,0,0,.16),0 2px 6px rgba(0,0,0,.08);font-size:13px;line-height:1.4}
+.dc-hero-menu-heading{padding:6px 8px 7px;font-weight:600}
+.dc-hero-menu-hint{margin-top:2px;color:var(--dsw-alias-label-secondary,#71717a);font-size:11px;font-weight:400}
+.dc-hero-option{display:flex;align-items:center;gap:6px;justify-content:space-between;width:100%;min-height:34px;
+  box-sizing:border-box;padding:6px 8px;border:0;border-radius:7px;background:transparent;color:inherit;
+  font:inherit;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+.dc-hero-option:hover,.dc-hero-option:focus-visible{background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.10))}
+.dc-hero-option[aria-checked=true]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 9%,transparent)}
+.dc-hero-check{flex:none;color:var(--dsw-alias-brand-primary,#2563eb);font-weight:600}
+.dc-hero-divider{margin:4px 3px;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.22))}
 `;
 
     function ensureStyle() {
       const id = 'dsh-cluster-tab-style-v2';
-      if (typeof document === 'undefined' || document.getElementById(id)) return;
-      const el = document.createElement('style');
-      el.id = id;
+      if (typeof document === 'undefined') return;
+      let el = document.getElementById(id);
+      if (el?.textContent === CSS) return;
+      if (!el) {
+        el = document.createElement('style');
+        el.id = id;
+        document.head.appendChild(el);
+      }
       el.textContent = CSS;
-      document.head.appendChild(el);
     }
 
     async function callApi(payload, signal) {
@@ -877,12 +905,29 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // One-shot toggle on the New Session Hero page ("探索未至之境"), right next to dsh-purge
-    function HeroClusterToggle() {
+    function positionHeroMenu(menu, trigger) {
+      const margin = 8;
+      const gap = 6;
+      const { clientWidth, clientHeight } = document.documentElement;
+      const anchor = trigger.getBoundingClientRect();
+      const below = clientHeight - anchor.bottom - gap - margin;
+      const above = anchor.top - gap - margin;
+      const openAbove = below < menu.scrollHeight + 2 && above > below;
+      menu.style.maxHeight = `${Math.max(0, openAbove ? above : below)}px`;
+      menu.style.left = `${Math.max(margin, Math.min(anchor.left, clientWidth - menu.offsetWidth - margin))}px`;
+      menu.style.top = `${openAbove ? anchor.top - gap - menu.offsetHeight : anchor.bottom + gap}px`;
+    }
+
+    // One-shot template picker in the workspace row on the new-session page.
+    function HeroClusterMenu() {
       ensureStyle();
       const [host, setHost] = useState(null);
       const [viewSession, setViewSession] = useState(sessionBus.sessionId);
       const [armState, setArmState] = useState(null);
+      const [menuOpen, setMenuOpen] = useState(false);
+      const menuId = useId();
+      const triggerRef = useRef(null);
+      const menuRef = useRef(null);
       const sequence = useRef(0);
       const saving = useRef(false);
       useEffect(() => sessionBus.subscribe(next => {
@@ -945,7 +990,12 @@ window.__ModuleLoader__.load({
               const data = await callApi({ op: 'armStatus' }, AbortSignal.timeout(5000));
               if (!data?.ok) throw new Error(data?.error || '无法读取集群开关');
               if (active && ticket === sequence.current) {
-                setArmState({ host, viewSession, armed: Boolean(data.armedNextSession) });
+                setArmState({
+                  host, viewSession,
+                  armedNextSession: data.armedNextSession,
+                  defaultTemplateId: data.defaultTemplateId,
+                  templates: data.templates,
+                });
               }
             } catch (e) {
               if (active && ticket === sequence.current) {
@@ -962,50 +1012,145 @@ window.__ModuleLoader__.load({
         };
       }, [host, viewSession]);
 
+      useEffect(() => {
+        const menu = menuRef.current;
+        const trigger = triggerRef.current;
+        setMenuOpen(false);
+        if (!menu || !trigger) return;
+        const syncOpen = () => setMenuOpen(menu.matches(':popover-open'));
+        const reposition = () => {
+          if (menu.matches(':popover-open')) positionHeroMenu(menu, trigger);
+        };
+        menu.addEventListener('toggle', syncOpen);
+        window.addEventListener('resize', reposition);
+        return () => {
+          menu.removeEventListener('toggle', syncOpen);
+          window.removeEventListener('resize', reposition);
+          if (menu.matches(':popover-open')) menu.hidePopover();
+        };
+      }, [host, viewSession]);
+
       if (!host) return null;
       const state = armState?.host === host && armState.viewSession === viewSession ? armState : null;
-      const armed = state?.armed === true;
-      const confirmed = typeof state?.armed === 'boolean' && !state.saving;
+      const templateId = state?.armedNextSession?.templateId ?? null;
+      const armed = templateId !== null;
+      const confirmed = state?.armedNextSession !== undefined && !state.saving && !state.error;
+      const templates = state?.templates ?? [];
+      const selectedTemplate = templates.find(t => t.id === templateId);
+      const shortLabel = HERO_TEMPLATE_LABELS.get(templateId);
+      const templateLabel = shortLabel && selectedTemplate?.name.startsWith(`${shortLabel}（`)
+        ? shortLabel : selectedTemplate?.name ?? templateId;
+      const label = state?.error ? '同步失败' : state?.saving ? '设置中…' :
+        !confirmed ? '加载中…' : armed ? templateLabel : '关闭';
 
-      const toggle = async () => {
+      const updateArm = async (enabled, nextTemplateId) => {
         if (!confirmed || saving.current) return;
         saving.current = true;
         const ticket = ++sequence.current;
-        setArmState({ host, viewSession, saving: true });
+        setArmState({ ...state, saving: true });
         try {
-          const res = await callApi({ op: 'armNext', enabled: !armed, once: true }, AbortSignal.timeout(5000));
-          if (!res?.ok) throw new Error(res?.error || '无法修改集群开关');
+          const res = await callApi({
+            op: 'armNext', enabled, once: true, templateId: nextTemplateId,
+          }, AbortSignal.timeout(5000));
+          if (!res?.ok) throw new Error(res?.error || '无法更新集群模板');
           if (ticket === sequence.current) {
-            setArmState({ host, viewSession, armed: Boolean(res.armedNextSession) });
+            setArmState({ ...state, armedNextSession: res.armedNextSession });
           }
         } catch (e) {
           if (ticket === sequence.current) {
-            setArmState({ host, viewSession, error: e?.message || '无法修改集群开关' });
+            setArmState({ ...state, error: e?.message || '无法更新集群模板' });
           }
         } finally {
           saving.current = false;
         }
       };
 
-      const btn = h(
-        'button',
-        {
-          type: 'button',
-          className: `dc-hero-btn ${armed ? 'on' : ''}`,
-          disabled: !confirmed,
-          'aria-pressed': confirmed ? armed : undefined,
-          title: state?.error || (armed ? '集群将在下一次新会话发送首条消息时开启' : '为下一次新会话开启集群'),
-          onClick: toggle,
+      const closeMenu = () => {
+        menuRef.current.hidePopover();
+        triggerRef.current.focus({ preventScroll: true });
+      };
+      const toggleMenu = e => {
+        if (!confirmed) return;
+        const menu = menuRef.current;
+        const trigger = e.currentTarget;
+        if (menu.matches(':popover-open')) {
+          closeMenu();
+          return;
+        }
+        menu.showPopover({ source: trigger });
+        positionHeroMenu(menu, trigger);
+        const initial = armed ? menu.querySelector('[aria-checked=true]') :
+          menu.querySelector('[data-default-template]');
+        (initial ?? menu.querySelector('[role=menuitemradio]'))?.focus({ preventScroll: true });
+      };
+      const onMenuKeyDown = e => {
+        if (e.key === 'Escape' || e.key === 'Tab') {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          closeMenu();
+          return;
+        }
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+        e.preventDefault();
+        const items = [...menuRef.current.querySelectorAll('[role=menuitemradio]')];
+        const current = items.indexOf(document.activeElement);
+        const offset = e.key === 'ArrowUp' ? -1 : 1;
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 :
+          (current + offset + items.length) % items.length;
+        items[next]?.focus();
+      };
+      const option = (id, name) => h('button', {
+        key: id === null ? 'off' : `template:${id}`,
+        type: 'button',
+        role: 'menuitemradio',
+        tabIndex: -1,
+        'aria-checked': templateId === id,
+        'data-default-template': id === state?.defaultTemplateId ? '' : undefined,
+        className: 'dc-hero-option',
+        onClick: () => {
+          closeMenu();
+          if (templateId !== id) updateArm(id !== null, id);
         },
-        h('span', { className: `dc-dot ${armed ? 'on' : ''}` }),
-        h('span', null, state?.error ? '集群: 同步失败' :
-          state?.saving ? '集群: 正在设置' :
-          !confirmed ? '集群: 正在确认' : armed ? '集群: 本次开启' : '集群: 关')
-      );
+      }, h('span', null, name), templateId === id && h('span', { className: 'dc-hero-check', 'aria-hidden': true }, '✓'));
+
+      const btn = h('button', {
+        type: 'button',
+        ref: triggerRef,
+        className: `dc-hero-btn ${armed ? 'on' : ''}`,
+        'aria-haspopup': 'menu',
+        'aria-expanded': menuOpen,
+        'aria-controls': menuId,
+        'aria-disabled': !confirmed,
+        title: state?.error || selectedTemplate?.name,
+        onClick: toggleMenu,
+      },
+      h('span', { className: `dc-dot ${armed ? 'on' : ''}`, 'aria-hidden': true }),
+      h('span', null, '集群'),
+      h('span', { className: 'dc-hero-value' }, label),
+      h('span', { className: 'dc-hero-chevron', 'aria-hidden': true }));
+
+      const menu = h('div', {
+        id: menuId,
+        ref: menuRef,
+        popover: 'auto',
+        role: 'menu',
+        'aria-label': '集群模板',
+        'aria-describedby': `${menuId}-hint`,
+        className: 'dc-hero-menu',
+        onKeyDown: onMenuKeyDown,
+      }, h('div', { className: 'dc-hero-menu-heading' }, '集群模板',
+        h('div', { className: 'dc-hero-menu-hint', id: `${menuId}-hint` }, '发送首条消息时启用，仅本次生效')),
+      templates.map(t => option(t.id, t.name)),
+      h('div', { className: 'dc-hero-divider', role: 'separator' }),
+      option(null, '关闭集群'));
 
       try {
         const rd = require('react-dom');
-        if (rd && typeof rd.createPortal === 'function') return rd.createPortal(btn, host);
+        if (rd && typeof rd.createPortal === 'function') {
+          return rd.createPortal(h(React.Fragment, null, btn, menu), host);
+        }
       } catch {
         // ignore
       }
@@ -1030,11 +1175,11 @@ window.__ModuleLoader__.load({
           (props) => h(SessionSync, props)
         )
       );
-      // One-shot start-page toggle next to dsh-purge on New Session Hero page
+      // One-shot start-page template picker next to dsh-purge.
       slots.inject('shell.overlay', () =>
         slots.register(
           { name: 'shell.overlay', id: 'dsh-cluster-hero-toggle', order: 25 },
-          () => h(HeroClusterToggle)
+          () => h(HeroClusterMenu)
         )
       );
     }
