@@ -15,6 +15,9 @@ window.__ModuleLoader__.load({
 
     const inject = ['slots'];
     const API = '/api/dsh-cluster';
+    const AGY_STREAM_API = '/api/dsh-cluster/agy-chat';
+    const AGY_LOGIN_API = '/api/dsh-cluster/agy-login';
+    const agyChatCache = window[Symbol.for('dsh-cluster.agyChatCache')] ??= new Map();
     const EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'max'];
     const HERO_TEMPLATE_LABELS = new Map([
       ['async-standard', '异步标准'],
@@ -109,6 +112,100 @@ window.__ModuleLoader__.load({
 .dc-hero-option[aria-checked=true]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 9%,transparent)}
 .dc-hero-check{flex:none;color:var(--dsw-alias-brand-primary,#2563eb);font-weight:600}
 .dc-hero-divider{margin:4px 3px;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.22))}
+/* DSH measures the conversation scroller and its native composer on the parent. */
+.dc-chat-page{width:100%;height:calc(var(--dsh-conversation-viewport-height,100%) - var(--dsh-composer-height,0px));
+  flex:none;display:flex;flex-direction:column;box-sizing:border-box;
+  color:var(--dsw-alias-label-primary,#18181b);background:var(--dsw-alias-bg-layer-0,transparent);
+  font-size:13.5px;line-height:1.6;font-family:inherit;overflow:hidden}
+.dc-chat-head{flex:none;position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 18px;
+  border-bottom:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));
+  background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.03))}
+.dc-chat-head-status,.dc-chat-head-tools,.dc-chat-head-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;min-width:0;max-width:100%}
+.dc-chat-head-status{flex:1 1 250px}
+.dc-chat-head-title,.dc-chat-head-actions .dc-btn{white-space:nowrap}
+.dc-chat-head-tools{margin-left:auto;justify-content:flex-end}
+.dc-chat-head-tools .dc-select{min-width:0;max-width:min(12rem,100%);text-overflow:ellipsis}
+.dc-agy-login{box-sizing:border-box;width:min(420px,calc(100vw - 24px));padding:20px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));border-radius:14px;background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);box-shadow:0 12px 40px rgba(0,0,0,.17)}
+.dc-agy-login::backdrop{background:rgba(0,0,0,.26)}
+.dc-agy-login h2{font-size:16px;margin:0 0 12px}
+.dc-agy-login p{margin:0 0 12px;line-height:1.5}
+.dc-agy-login .dc-btn{text-decoration:none}
+.dc-agy-login-label{display:grid;gap:6px;margin:14px 0;font-size:13px}
+.dc-agy-login-label input{box-sizing:border-box;width:100%;min-width:0;padding:7px 9px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.35));border-radius:8px;background:var(--dsw-alias-bg-layer-0,transparent);color:inherit;font:inherit}
+.dc-agy-login-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:14px}
+.dc-chat-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:18px 20px 24px;display:flex;flex-direction:column;gap:14px}
+.dc-chat-inner{width:100%;max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.dc-msg-user{align-self:flex-end;max-width:82%;padding:10px 14px;border-radius:14px 14px 4px 14px;
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 12%,var(--dsw-alias-bg-layer-1,transparent));
+  border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 24%,transparent);
+  white-space:pre-wrap;word-break:break-word}
+.dc-msg-agy{align-self:stretch;padding:12px 16px;border-radius:14px;
+  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));
+  background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.03));display:flex;flex-direction:column;gap:8px}
+.dc-msg-agy.err{border-color:rgba(239,68,68,.45);background:rgba(239,68,68,.05)}
+.dc-msg-agy.compact{border-color:rgba(245,158,11,.45);background:rgba(245,158,11,.06)}
+.dc-badge.warn{border-color:rgba(245,158,11,.55);background:rgba(245,158,11,.12);color:#b45309}
+.dc-msg-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;
+  color:var(--dsw-alias-label-secondary,#71717a)}
+.dc-msg-text{word-break:break-word;display:flex;flex-direction:column;gap:6px}
+.dc-msg-text p{margin:0;white-space:pre-wrap}
+.dc-msg-text pre{margin:4px 0;padding:10px 12px;border-radius:8px;overflow:auto;font-size:12px;line-height:1.5;
+  background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.1));
+  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18));font-family:ui-monospace,Consolas,monospace}
+.dc-msg-text code{padding:1px 5px;border-radius:5px;font-size:12px;
+  background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.12));font-family:ui-monospace,Consolas,monospace}
+.dc-msg-text pre code{padding:0;background:transparent}
+.dc-legacy-handover summary{width:fit-content;color:var(--dsw-alias-label-secondary,#71717a);font-size:12px;cursor:pointer}
+.dc-legacy-handover[open] summary{margin-bottom:8px}
+.dc-chat-state{padding:12px 2px;color:var(--dsw-alias-label-secondary,#71717a)}
+.dc-chat-state .dc-btn{margin-left:8px}
+.dc-cursor{display:inline-block;width:7px;height:14px;margin-left:3px;vertical-align:-2px;
+  background:var(--dsw-alias-brand-primary,#2563eb);animation:dc-blink 1s steps(2,start) infinite}
+@keyframes dc-blink{0%,100%{opacity:1}50%{opacity:.15}}
+.dc-chat-foot{flex:none;padding:8px 18px 12px;
+  border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));
+  background:var(--dsw-alias-bg-layer-0,transparent)}
+.dc-composer{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:7px;
+  padding:10px 12px;border-radius:14px;
+  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.3));
+  background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.04))}
+.dc-composer:focus-within{border-color:var(--dsw-alias-brand-primary,#2563eb)}
+.dc-composer-wrap{position:relative;max-width:860px;margin:0 auto;width:100%}
+.dc-composer-tools{display:flex;align-items:center;gap:8px;min-height:30px;padding-top:4px;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.16))}
+.dc-composer-tool-btn{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:4px 9px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary,#71717a);font:inherit;font-size:12px;cursor:pointer}
+.dc-composer-tool-btn:hover,.dc-composer-tool-btn[aria-expanded=true]{border-color:var(--dsw-alias-border-l1,rgba(128,128,128,.22));background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08));color:var(--dsw-alias-label-primary,CanvasText)}
+.dc-composer-tool-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2563eb);outline-offset:1px}
+.dc-composer-send{margin-left:auto;min-height:30px;padding:5px 12px;border-radius:9px}
+.dc-composer-send:disabled{opacity:.45;cursor:default}
+.dc-settings-menu{position:fixed;inset:auto;margin:0;width:min(360px,calc(100vw - 16px));overflow:auto;box-sizing:border-box;padding:10px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));border-radius:12px;background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);box-shadow:0 10px 30px rgba(0,0,0,.18),0 2px 7px rgba(0,0,0,.08);font-size:12.5px}
+.dc-settings-heading{padding:2px 4px 9px;font-weight:600}
+.dc-settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px 8px}
+.dc-settings-item{display:flex;align-items:flex-start;gap:7px;min-width:0;padding:7px 6px;border-radius:7px;line-height:1.4;cursor:pointer}
+.dc-settings-item:hover{background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.07))}
+.dc-settings-item input{margin:2px 0 0;flex:none;accent-color:var(--dsw-alias-brand-primary,#2563eb)}
+.dc-settings-item:has(:disabled){opacity:.55;cursor:default}
+.dc-settings-item span{min-width:0}
+.dc-settings-selects{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:9px;padding-top:9px;border-top:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.18))}
+.dc-settings-field{display:grid;gap:4px;min-width:0;padding:0 4px 4px;color:var(--dsw-alias-label-secondary,#71717a)}
+.dc-settings-selects .dc-select{width:100%;min-width:0;max-width:100%;font-size:11.5px}
+@media(max-width:480px){.dc-settings-grid,.dc-settings-selects{grid-template-columns:1fr}}
+.dc-command-feedback{display:flex;align-items:center;gap:8px;justify-content:space-between;box-sizing:border-box;
+  max-width:860px;margin:0 auto 8px;padding:6px 10px;border-radius:8px;
+  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.24));font-size:12.5px;overflow-wrap:anywhere}
+.dc-command-feedback.err{border-color:rgba(220,38,38,.35)}
+.dc-command-menu{position:absolute;z-index:4;left:0;right:0;bottom:calc(100% + 6px);max-height:min(240px,40vh);overflow:auto;
+  padding:5px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));border-radius:10px;
+  background:var(--dsw-alias-bg-layer-1,Canvas);box-shadow:0 8px 28px rgba(0,0,0,.16);color:inherit}
+.dc-command-option{display:flex;width:100%;flex-direction:column;gap:1px;text-align:left;padding:7px 9px;border:0;border-radius:7px;
+  background:transparent;color:inherit;font:inherit;cursor:pointer}
+.dc-command-option:hover,.dc-command-option[aria-selected=true]{background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.1))}
+.dc-command-name{font-weight:600}.dc-command-desc{font-size:11.5px;color:var(--dsw-alias-label-secondary,#71717a)}
+.dc-textarea{width:100%;min-height:44px;max-height:180px;resize:none;border:0;outline:0;
+  background:transparent;color:inherit;font:inherit;line-height:1.55;box-sizing:border-box}
+.dc-chip-btn{border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.28));
+  background:var(--dsw-alias-bg-layer-1,transparent);color:inherit;
+  border-radius:999px;padding:6px 12px;font-size:12.5px;cursor:pointer;text-align:left}
+.dc-chip-btn:hover{border-color:var(--dsw-alias-brand-primary,#2563eb);color:var(--dsw-alias-brand-primary,#2563eb)}
 `;
 
     function ensureStyle() {
@@ -132,6 +229,151 @@ window.__ModuleLoader__.load({
         signal,
       });
       return res.json();
+    }
+
+    async function callAgyLogin(payload, timeoutMs) {
+      const response = await fetch(AGY_LOGIN_API, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(timeoutMs),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || 'Antigravity 登录请求失败。');
+      return data;
+    }
+
+    async function streamAgyChat(payload, onEvent, signal) {
+      const connection = new AbortController();
+      const timer = setTimeout(() => connection.abort(new DOMException('连接 Antigravity 超时', 'TimeoutError')), 8000);
+      let res;
+      try {
+        res = await fetch(AGY_STREAM_API, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.any([signal, connection.signal]),
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try {
+          const j = await res.json();
+          if (j?.error) msg = j.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      if (!res.body) return;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            onEvent(JSON.parse(line));
+          } catch {
+            // ignore malformed line
+          }
+        }
+      }
+      if (buf.trim()) {
+        try {
+          onEvent(JSON.parse(buf.trim()));
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    function renderInlineText(text) {
+      const parts = String(text || '').split(/(`[^`]+`|\*\*[^*]+\*\*)/g);
+      return parts.map((seg, i) => {
+        if (seg.startsWith('`') && seg.endsWith('`') && seg.length >= 2) {
+          return h('code', { key: i }, seg.slice(1, -1));
+        }
+        if (seg.startsWith('**') && seg.endsWith('**') && seg.length >= 4) {
+          return h('strong', { key: i }, seg.slice(2, -2));
+        }
+        return seg;
+      });
+    }
+
+    function formatElapsedSeconds(seconds) {
+      if (seconds < 0.1) return '<0.1 秒';
+      if (seconds < 60) return `${seconds.toFixed(1)} 秒`;
+      const rounded = Math.round(seconds);
+      if (rounded >= 3600) return `${Math.floor(rounded / 3600)} 小时 ${Math.floor((rounded % 3600) / 60)} 分`;
+      return `${Math.floor(rounded / 60)} 分 ${rounded % 60} 秒`;
+    }
+
+    function AgyElapsedTime({ message }) {
+      const measured = Number.isFinite(message.elapsedMs) && message.elapsedMs >= 0;
+      let seconds = measured ? message.elapsedMs / 1000 : message.durationSeconds;
+      // Cached chat data can still contain the old CLI value while the desktop host reconnects.
+      if (!measured && message.status === 'done' && Number.isFinite(seconds)) {
+        seconds = (Date.parse(message.updatedAt) - Date.parse(message.createdAt)) / 1000;
+      }
+      if (!Number.isFinite(seconds) || seconds < 0) return null;
+      return h('span', { title: measured ? '本轮实测耗时' : '按记录的起止时间计算' }, formatElapsedSeconds(seconds));
+    }
+
+    function renderRichMessage(text, isStreaming) {
+      const raw = String(text || '');
+      const segments = raw.split(/(```[\s\S]*?```)/g);
+      const nodes = [];
+      segments.forEach((seg, idx) => {
+        if (seg.startsWith('```') && seg.endsWith('```')) {
+          const inner = seg.slice(3, -3).replace(/^[a-zA-Z0-9_-]*\r?\n/, '');
+          nodes.push(h('pre', { key: `c-${idx}` }, h('code', null, inner)));
+          return;
+        }
+        const trimmed = seg.trim();
+        if (!trimmed) return;
+        const paras = trimmed.split(/\n{2,}/);
+        paras.forEach((p, pi) => {
+          const isLast = idx === segments.length - 1 && pi === paras.length - 1;
+          nodes.push(
+            h(
+              'p',
+              { key: `p-${idx}-${pi}` },
+              renderInlineText(p),
+              isLast && isStreaming ? h('span', { className: 'dc-cursor', 'aria-hidden': true }) : null
+            )
+          );
+        });
+      });
+      if (nodes.length === 0 && isStreaming) {
+        nodes.push(h('p', { key: 'cursor-only' }, h('span', { className: 'dc-cursor', 'aria-hidden': true })));
+      }
+      return h('div', { className: 'dc-msg-text' }, nodes);
+    }
+
+    function LegacyAgyHandover({ text }) {
+      const [expanded, setExpanded] = useState(false);
+      return h('details', {
+        className: 'dc-legacy-handover', onToggle: e => setExpanded(e.currentTarget.open),
+      }, h('summary', null, '查看旧版交接单'), expanded && renderRichMessage(text, false));
+    }
+
+    function sameAgyChat(previous, next) {
+      if (!previous) return false;
+      const { messages = [], agyStatus, ...fields } = next;
+      return Object.entries(fields).every(([key, value]) => previous[key] === value) &&
+        JSON.stringify(previous.agyStatus) === JSON.stringify(agyStatus) &&
+        previous.messages?.length === messages.length && messages.every((message, index) => {
+          const old = previous.messages[index];
+          return old.id === message.id && old.updatedAt === message.updatedAt && old.status === message.status &&
+            old.text === message.text && old.durationSeconds === message.durationSeconds &&
+            old.dispatchedToDsh?.at === message.dispatchedToDsh?.at;
+        });
     }
 
     // Lightweight shared sessionId cache in case conversation.view props omit sessionId
@@ -198,6 +440,8 @@ window.__ModuleLoader__.load({
       const [newRoleId, setNewRoleId] = useState('');
       const [newRoleCanSpawn, setNewRoleCanSpawn] = useState(false);
       const [newRoleMaxDepth, setNewRoleMaxDepth] = useState(2);
+      const [newRoleHarness, setNewRoleHarness] = useState('dsh');
+      const [newRoleAgyMode, setNewRoleAgyMode] = useState('accept-edits');
 
       const refresh = useCallback(async () => {
         try {
@@ -477,9 +721,12 @@ window.__ModuleLoader__.load({
                       }),
                       h('strong', null, n.label || n.role),
                       h('span', { className: 'dc-badge' }, `${n.role} · 深度 ${n.depth}`),
+                      n.harness === 'agy' && h('span', { className: 'dc-badge' }, `AGY · ${n.agyMode || 'accept-edits'}`),
                       h('span', { className: 'dc-badge' }, n.status),
                       n.reuseCount > 0 && h('span', { className: 'dc-badge' }, `热复用×${n.reuseCount}`),
                       n.compactedCount > 0 && h('span', { className: 'dc-badge' }, `压缩×${n.compactedCount}`),
+                      n.agyConversationId &&
+                        h('span', { className: 'dc-muted', title: n.agyConversationId }, `会话:${String(n.agyConversationId).slice(0, 8)}`),
                       n.model?.model &&
                         h(
                           'span',
@@ -601,19 +848,30 @@ window.__ModuleLoader__.load({
       const renderRolesTab = () => {
         const rolesObj = roleScope === 'session' && snap?.roles ? snap.roles : snap?.defaultRoles || {};
         const rolesList = Object.values(rolesObj);
+        const agyStatus = snap?.agyStatus || null;
+        const agySessions = snap?.agySessions || [];
+        const dshProviders = catalog.filter((p) => p.id !== 'agy');
+        const agyProvider = catalog.find((p) => p.id === 'agy') || null;
 
-        const getDraft = (r) =>
-          roleDrafts[`${roleScope}:${r.id}`] || {
-            modelMode: r.modelPolicy?.mode || 'inherit',
-            provider: r.modelPolicy?.defaultModel?.provider || (catalog[0]?.id || ''),
-            model: r.modelPolicy?.defaultModel?.model || '',
-            poolModels: (r.modelPolicy?.allowedModels || []).map((m) => `${m.provider || ''}:${m.model}`),
-            effortMode: r.effortPolicy?.mode || 'inherit',
-            defaultEffort: r.effortPolicy?.defaultEffort || 'medium',
-            minEffort: r.effortPolicy?.minEffort || 'low',
-            maxEffort: r.effortPolicy?.maxEffort || 'high',
-            onExceed: r.effortPolicy?.onExceed || 'clamp',
-          };
+        const getDraft = (r) => {
+          const harness = r.harness === 'agy' ? 'agy' : 'dsh';
+          const fallbackProvider = harness === 'agy' ? 'agy' : dshProviders[0]?.id || catalog[0]?.id || '';
+          return (
+            roleDrafts[`${roleScope}:${r.id}`] || {
+              harness,
+              agyMode: r.agyMode || 'accept-edits',
+              modelMode: r.modelPolicy?.mode || 'inherit',
+              provider: r.modelPolicy?.defaultModel?.provider || fallbackProvider,
+              model: r.modelPolicy?.defaultModel?.model || '',
+              poolModels: (r.modelPolicy?.allowedModels || []).map((m) => `${m.provider || ''}:${m.model}`),
+              effortMode: r.effortPolicy?.mode || 'inherit',
+              defaultEffort: r.effortPolicy?.defaultEffort || 'medium',
+              minEffort: r.effortPolicy?.minEffort || 'low',
+              maxEffort: r.effortPolicy?.maxEffort || 'high',
+              onExceed: r.effortPolicy?.onExceed || 'clamp',
+            }
+          );
+        };
 
         const setDraft = (r, next) =>
           setRoleDrafts((prev) => ({ ...prev, [`${roleScope}:${r.id}`]: next }));
@@ -621,6 +879,38 @@ window.__ModuleLoader__.load({
         return h(
           React.Fragment,
           null,
+          h(
+            'div',
+            { className: 'dc-card' },
+            h(
+              'div',
+              { className: 'dc-row' },
+              h('span', { className: `dc-dot ${agyStatus?.available ? 'on' : 'warn'}` }),
+              h('strong', null, 'Antigravity 外援引擎（agy CLI）'),
+              h(
+                'span',
+                { className: 'dc-badge' },
+                agyStatus?.available
+                  ? `就绪${agyStatus.version ? ` v${agyStatus.version}` : ''} · ${agyStatus.modelsCount || 0} 模型`
+                  : '未检测到 agy CLI'
+              ),
+              agyStatus?.activeRuns?.length > 0 &&
+                h('span', { className: 'dc-badge' }, `运行中×${agyStatus.activeRuns.length}`),
+              h('span', { className: 'dc-spacer' }),
+              h(
+                'button',
+                { className: 'dc-btn', onClick: () => runAction({ op: 'refreshAgy' }) },
+                '刷新 Antigravity 模型'
+              )
+            ),
+            h(
+              'div',
+              { className: 'dc-muted' },
+              agyStatus?.available
+                ? '普通会话可直接调用 agy_ask / agy_status；集群模式下可将任意子代理角色（如 agy / reviewer / worker）的引擎切换为 Antigravity。'
+                : agyStatus?.lastError || '请先安装官方 agy CLI 并完成一次登录。'
+            )
+          ),
           h(
             'div',
             { className: 'dc-row' },
@@ -634,7 +924,18 @@ window.__ModuleLoader__.load({
             { className: 'dc-grid' },
             rolesList.map((r) => {
               const d = getDraft(r);
-              const curProvider = catalog.find((p) => p.id === d.provider) || catalog[0];
+              const isTopLevel = r.id === 'main' || r.id === 'plan';
+              const isAgy = !isTopLevel && d.harness === 'agy';
+              const selectableProviders = isAgy
+                ? agyProvider
+                  ? [agyProvider]
+                  : [{ id: 'agy', displayName: 'Antigravity (agy CLI)', models: [] }]
+                : dshProviders.length > 0
+                ? dshProviders
+                : catalog;
+              const curProvider =
+                selectableProviders.find((p) => p.id === d.provider) || selectableProviders[0];
+              const effectiveProviderId = curProvider?.id || (isAgy ? 'agy' : d.provider || 'workbuddy');
               const modelsOfProvider = curProvider?.models || [];
               const curModelMeta = modelsOfProvider.find((m) => m.id === d.model);
               const supportedEfforts =
@@ -647,9 +948,63 @@ window.__ModuleLoader__.load({
                   'div',
                   { className: 'dc-row' },
                   h('strong', null, r.title || r.id),
-                  h('span', { className: 'dc-badge' }, r.canSpawn ? `可派生 d≤${r.maxDepth}` : '叶子禁派生'),
+                  h(
+                    'span',
+                    { className: 'dc-badge' },
+                    isTopLevel
+                      ? 'DSH 编排引擎'
+                      : isAgy
+                      ? `Antigravity · ${d.agyMode || 'accept-edits'}`
+                      : r.canSpawn
+                      ? `DSH · 可派生 d≤${r.maxDepth}`
+                      : 'DSH · 叶子禁派生'
+                  ),
                   r.blindReview && h('span', { className: 'dc-badge' }, '盲审隔离')
                 ),
+                !isTopLevel &&
+                  h(
+                    'div',
+                    { className: 'dc-row' },
+                    h('span', { className: 'dc-muted' }, '引擎：'),
+                    h(
+                      'select',
+                      {
+                        className: 'dc-select',
+                        value: d.harness,
+                        onChange: (e) => {
+                          const nextHarness = e.target.value === 'agy' ? 'agy' : 'dsh';
+                          const nextProvider =
+                            nextHarness === 'agy' ? 'agy' : dshProviders[0]?.id || '';
+                          setDraft(r, {
+                            ...d,
+                            harness: nextHarness,
+                            provider: nextProvider,
+                            model: '',
+                            poolModels: [],
+                          });
+                        },
+                      },
+                      h('option', { value: 'dsh' }, 'DSH 原生'),
+                      h('option', { value: 'agy' }, 'Antigravity (agy CLI)')
+                    ),
+                    isAgy &&
+                      h(
+                        React.Fragment,
+                        null,
+                        h('span', { className: 'dc-muted' }, '权限：'),
+                        h(
+                          'select',
+                          {
+                            className: 'dc-select',
+                            value: d.agyMode || 'accept-edits',
+                            onChange: (e) => setDraft(r, { ...d, agyMode: e.target.value }),
+                          },
+                          h('option', { value: 'accept-edits' }, 'accept-edits（可写，默认）'),
+                          h('option', { value: 'plan' }, 'plan（只读规划/审查）'),
+                          h('option', { value: 'auto' }, 'auto（自动执行）')
+                        )
+                      )
+                  ),
                 h(
                   'div',
                   { className: 'dc-row' },
@@ -657,17 +1012,17 @@ window.__ModuleLoader__.load({
                   h(
                     'select',
                     { className: 'dc-select', value: d.modelMode, onChange: (e) => setDraft(r, { ...d, modelMode: e.target.value }) },
-                    h('option', { value: 'inherit' }, '继承会话默认'),
+                    h('option', { value: 'inherit' }, isAgy ? '使用 agy 默认模型' : '继承会话默认'),
                     h('option', { value: 'pinned' }, '固定锁定'),
                     h('option', { value: 'pool' }, '候选池范围')
                   ),
                   d.modelMode !== 'inherit' &&
                     h(
                       'select',
-                      { className: 'dc-select', value: d.provider, onChange: (e) => setDraft(r, { ...d, provider: e.target.value, model: '' }) },
-                      catalog.length === 0
-                        ? h('option', { value: d.provider || 'workbuddy' }, d.provider || 'workbuddy')
-                        : catalog.map((p) => h('option', { key: p.id, value: p.id }, p.displayName || p.id))
+                      { className: 'dc-select', value: effectiveProviderId, onChange: (e) => setDraft(r, { ...d, provider: e.target.value, model: '' }) },
+                      selectableProviders.length === 0
+                        ? h('option', { value: effectiveProviderId }, effectiveProviderId)
+                        : selectableProviders.map((p) => h('option', { key: p.id, value: p.id }, p.displayName || p.id))
                     ),
                   d.modelMode !== 'inherit' &&
                     (modelsOfProvider.length > 0
@@ -679,7 +1034,7 @@ window.__ModuleLoader__.load({
                         )
                       : h('input', {
                           className: 'dc-input',
-                          placeholder: 'model id',
+                          placeholder: isAgy ? '如 gemini-4-neon-high' : 'model id',
                           value: d.model,
                           onChange: (e) => setDraft(r, { ...d, model: e.target.value }),
                         }))
@@ -690,7 +1045,7 @@ window.__ModuleLoader__.load({
                     'div',
                     { className: 'dc-pool-box' },
                     modelsOfProvider.map((m) => {
-                      const key = `${d.provider}:${m.id}`;
+                      const key = `${effectiveProviderId}:${m.id}`;
                       const checked = d.poolModels.includes(key) || m.id === d.model;
                       return h(
                         'label',
@@ -753,12 +1108,12 @@ window.__ModuleLoader__.load({
                     {
                       className: 'dc-btn primary',
                       onClick: () => {
-                        const defModel = d.model ? { provider: d.provider, model: d.model } : null;
+                        const defModel = d.model ? { provider: effectiveProviderId, model: d.model } : null;
                         const allowedModels =
                           d.modelMode === 'pool'
                             ? modelsOfProvider
-                                .filter((m) => d.poolModels.includes(`${d.provider}:${m.id}`) || m.id === d.model)
-                                .map((m) => ({ provider: d.provider, model: m.id }))
+                                .filter((m) => d.poolModels.includes(`${effectiveProviderId}:${m.id}`) || m.id === d.model)
+                                .map((m) => ({ provider: effectiveProviderId, model: m.id }))
                             : defModel
                             ? [defModel]
                             : [];
@@ -767,6 +1122,7 @@ window.__ModuleLoader__.load({
                           scope: roleScope,
                           roleId: r.id,
                           patch: {
+                            ...(!isTopLevel ? { harness: d.harness, agyMode: d.agyMode || 'accept-edits' } : {}),
                             modelPolicy: { mode: d.modelMode, defaultModel: defModel, allowedModels },
                             effortPolicy: {
                               mode: d.effortMode,
@@ -794,21 +1150,49 @@ window.__ModuleLoader__.load({
               { className: 'dc-row' },
               h('input', {
                 className: 'dc-input',
-                placeholder: '角色 ID（如 researcher / tester）',
+                placeholder: '角色 ID（如 architect / tester）',
                 value: newRoleId,
                 onChange: (e) => setNewRoleId(e.target.value),
               }),
               h(
-                'label',
-                { className: 'dc-row dc-muted', style: { cursor: 'pointer', gap: 4 } },
-                h('input', {
-                  type: 'checkbox',
-                  checked: newRoleCanSpawn,
-                  onChange: (e) => setNewRoleCanSpawn(e.target.checked),
-                }),
-                '允许再开子代理'
+                'select',
+                {
+                  className: 'dc-select',
+                  value: newRoleHarness,
+                  onChange: (e) => {
+                    const next = e.target.value === 'agy' ? 'agy' : 'dsh';
+                    setNewRoleHarness(next);
+                    if (next === 'agy') setNewRoleCanSpawn(false);
+                  },
+                },
+                h('option', { value: 'dsh' }, 'DSH 原生'),
+                h('option', { value: 'agy' }, 'Antigravity (agy)')
               ),
-              newRoleCanSpawn &&
+              newRoleHarness === 'agy' &&
+                h(
+                  'select',
+                  {
+                    className: 'dc-select',
+                    value: newRoleAgyMode,
+                    onChange: (e) => setNewRoleAgyMode(e.target.value),
+                  },
+                  h('option', { value: 'accept-edits' }, 'accept-edits'),
+                  h('option', { value: 'plan' }, 'plan (只读)'),
+                  h('option', { value: 'auto' }, 'auto')
+                ),
+              newRoleHarness !== 'agy' &&
+                h(
+                  'label',
+                  { className: 'dc-row dc-muted', style: { cursor: 'pointer', gap: 4 } },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: newRoleCanSpawn,
+                    onChange: (e) => setNewRoleCanSpawn(e.target.checked),
+                  }),
+                  '允许再开子代理'
+                ),
+              newRoleHarness !== 'agy' &&
+                newRoleCanSpawn &&
                 h(
                   'select',
                   {
@@ -824,26 +1208,47 @@ window.__ModuleLoader__.load({
                   className: 'dc-btn primary',
                   onClick: async () => {
                     if (!newRoleId.trim()) return;
+                    const allowSpawn = newRoleHarness !== 'agy' && newRoleCanSpawn;
                     await runAction({
                       op: 'setRolePolicy',
                       scope: 'global',
                       roleId: newRoleId.trim(),
                       patch: {
                         title: newRoleId.trim(),
-                        canSpawn: newRoleCanSpawn,
-                        maxDepth: newRoleCanSpawn ? newRoleMaxDepth : 0,
-                        allowedChildren: newRoleCanSpawn ? ['worker'] : [],
+                        harness: newRoleHarness,
+                        agyMode: newRoleAgyMode,
+                        canSpawn: allowSpawn,
+                        maxDepth: allowSpawn ? newRoleMaxDepth : 0,
+                        allowedChildren: allowSpawn ? ['worker', 'agy'] : [],
                         allowPlanSpawn: true,
                       },
                     });
                     setNewRoleId('');
                     setNewRoleCanSpawn(false);
+                    setNewRoleHarness('dsh');
+                    setNewRoleAgyMode('accept-edits');
                   },
                 },
                 '添加角色'
               )
             )
-          )
+          ),
+          agySessions.length > 0 &&
+            h(
+              'div',
+              { className: 'dc-card' },
+              h('strong', null, `近期 Antigravity 独立会话（${agySessions.length}）`),
+              agySessions.slice(0, 8).map((s) =>
+                h(
+                  'div',
+                  { key: s.conversationId, className: 'dc-row' },
+                  h('span', { className: 'dc-badge', title: s.conversationId }, s.conversationId.slice(0, 8)),
+                  s.label && h('span', { className: 'dc-badge' }, s.label),
+                  h('span', { className: 'dc-badge' }, `${s.mode || 'accept-edits'} · ${s.numTurns || 1}轮`),
+                  h('span', { className: 'dc-muted', style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, s.lastPrompt || s.lastSummary || '')
+                )
+              )
+            )
         );
       };
 
@@ -889,6 +1294,78 @@ window.__ModuleLoader__.load({
           ),
           err && h('div', { className: 'dc-card', style: { borderColor: 'rgba(239,68,68,.5)', color: '#dc2626' } }, err),
           renderControlBar(),
+          !snap?.isChildSession &&
+            sessionId &&
+            (() => {
+              const agyCfg = snap?.sessionAgyConfig || {};
+              const agyProv = catalog.find((p) => p.id === 'agy');
+              const agyModels = agyProv?.models || [];
+              const agyReady = Boolean(snap?.agyStatus?.available);
+              return h(
+                'div',
+                { className: 'dc-card' },
+                h(
+                  'div',
+                  { className: 'dc-row' },
+                  h('span', { className: `dc-dot ${agyCfg.autoTranslate ? 'on' : agyReady ? 'warn' : ''}` }),
+                  h('strong', null, 'Antigravity 前置大脑'),
+                  h(
+                    'label',
+                    { className: 'dc-row', style: { cursor: 'pointer', gap: 5 } },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: Boolean(agyCfg.autoTranslate),
+                      onChange: (e) =>
+                        runAction({
+                          op: 'setSessionAgyConfig',
+                          patch: { autoTranslate: e.target.checked },
+                        }),
+                    }),
+                    '本会话自动把关转译（先经 AGY 讨论/反驳或转译，确认可行再交 DeepSeek）'
+                  ),
+                  h('span', { className: 'dc-spacer' }),
+                  h(
+                    'select',
+                    {
+                      className: 'dc-select',
+                      title: '本会话 /agy 直通权限模式',
+                      value: agyCfg.mode || 'accept-edits',
+                      onChange: (e) => runAction({ op: 'setSessionAgyConfig', patch: { mode: e.target.value } }),
+                    },
+                    h('option', { value: 'accept-edits' }, '直通:accept-edits'),
+                    h('option', { value: 'plan' }, '直通:plan 只读'),
+                    h('option', { value: 'auto' }, '直通:auto')
+                  ),
+                  agyModels.length > 0 &&
+                    h(
+                      'select',
+                      {
+                        className: 'dc-select',
+                        title: '本会话 /agy 与自动转译模型',
+                        value: agyCfg.model || '',
+                        onChange: (e) => runAction({ op: 'setSessionAgyConfig', patch: { model: e.target.value } }),
+                      },
+                      h('option', { value: '' }, '模型:默认'),
+                      agyModels.map((m) => h('option', { key: m.id, value: m.id }, m.name || m.id))
+                    ),
+                  agyCfg.conversationId &&
+                    h(
+                      'button',
+                      {
+                        className: 'dc-btn',
+                        title: `当前绑定 AGY 会话：${agyCfg.conversationId}`,
+                        onClick: () => runAction({ op: 'setSessionAgyConfig', patch: { conversationId: '' } }),
+                      },
+                      `重置上下文 (${agyCfg.conversationId.slice(0, 6)})`
+                    )
+                ),
+                h(
+                  'div',
+                  { className: 'dc-muted' },
+                  '在对话页输入 `/agy <想法>` 直接与 Antigravity 交流/辩论（不经 DeepSeek）；聊妥后发 `/agy go`（或 `/agy dispatch <需求>`）一键派给 DSH/集群；或勾选上方「本会话自动把关转译」直接正常发言（AGY 有异议会自动锁死本轮工具先跟你讨论）。'
+                )
+              );
+            })(),
           h(
             'div',
             { className: 'dc-tabs' },
@@ -905,7 +1382,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function positionHeroMenu(menu, trigger) {
+    function positionPopover(menu, trigger) {
       const margin = 8;
       const gap = 6;
       const { clientWidth, clientHeight } = document.documentElement;
@@ -1019,7 +1496,7 @@ window.__ModuleLoader__.load({
         if (!menu || !trigger) return;
         const syncOpen = () => setMenuOpen(menu.matches(':popover-open'));
         const reposition = () => {
-          if (menu.matches(':popover-open')) positionHeroMenu(menu, trigger);
+          if (menu.matches(':popover-open')) positionPopover(menu, trigger);
         };
         menu.addEventListener('toggle', syncOpen);
         window.addEventListener('resize', reposition);
@@ -1078,7 +1555,7 @@ window.__ModuleLoader__.load({
           return;
         }
         menu.showPopover({ source: trigger });
-        positionHeroMenu(menu, trigger);
+        positionPopover(menu, trigger);
         const initial = armed ? menu.querySelector('[aria-checked=true]') :
           menu.querySelector('[data-default-template]');
         (initial ?? menu.querySelector('[role=menuitemradio]'))?.focus({ preventScroll: true });
@@ -1157,10 +1634,932 @@ window.__ModuleLoader__.load({
       return null;
     }
 
+    function AgyLoginButton({ disabled, onSuccess }) {
+      const dialog = useRef(null);
+      const input = useRef(null);
+      const active = useRef(null);
+      const id = useId();
+      const [view, setView] = useState({ stage: 'starting' });
+
+      function cancel() {
+        const attemptId = active.current;
+        active.current = null;
+        if (input.current) input.current.value = '';
+        if (attemptId) void callAgyLogin({ op: 'cancel', attemptId }, 5000).catch(() => {});
+      }
+
+      useEffect(() => cancel, []);
+
+      async function start() {
+        const attemptId = crypto.randomUUID();
+        active.current = attemptId;
+        setView({ stage: 'starting' });
+        if (!dialog.current.open) dialog.current.showModal();
+        try {
+          const { url } = await callAgyLogin({ op: 'start', attemptId }, 15000);
+          if (active.current === attemptId) setView({ stage: 'waiting', url });
+          else void callAgyLogin({ op: 'cancel', attemptId }, 5000).catch(() => {});
+        } catch (error) {
+          if (active.current === attemptId) {
+            cancel();
+            setView({ stage: 'error', error: error.name === 'TimeoutError' ? '连接 DSH 超时，请重试。' : error.message });
+          }
+        }
+      }
+
+      async function verify(event) {
+        event.preventDefault();
+        const attemptId = active.current;
+        if (!attemptId || view.stage !== 'waiting' || !input.current) return;
+        const code = input.current.value.trim();
+        if (!/^4\/[A-Za-z0-9._~/-]{8,2046}$/.test(code)) {
+          setView({ ...view, error: '请粘贴 Google 网页显示的完整授权码。' });
+          input.current.focus();
+          return;
+        }
+        input.current.value = '';
+        setView({ stage: 'verifying' });
+        try {
+          await callAgyLogin({ op: 'verify', attemptId, code }, 35000);
+          if (active.current !== attemptId) return;
+          active.current = null;
+          setView({ stage: 'done' });
+          onSuccess?.();
+        } catch (error) {
+          if (active.current === attemptId) {
+            cancel();
+            setView({ stage: 'error', error: error.name === 'TimeoutError' ? '等待验证结果超时，请重新登录。' : error.message });
+          }
+        }
+      }
+
+      const status = { starting: '正在获取授权链接…', verifying: '正在验证授权码…', done: '登录成功，可以继续使用 Antigravity。' }[view.stage];
+      return h(React.Fragment, null,
+        h('button', { type: 'button', className: 'dc-btn', disabled, 'aria-haspopup': 'dialog', onClick: start }, '登录'),
+        h('dialog', { ref: dialog, className: 'dc-agy-login', 'aria-labelledby': id, onClose: cancel },
+          h('h2', { id }, '登录 Antigravity'),
+          status && h('p', { role: 'status' }, status),
+          view.error && h('p', { role: 'alert' }, view.error),
+          h('form', { autoComplete: 'off', onSubmit: verify },
+            view.stage === 'waiting' && h(React.Fragment, null,
+              h('p', null, '在浏览器完成 Google 授权，再把网页给出的授权码粘贴到这里。'),
+              h('a', { className: 'dc-btn', href: view.url, target: '_blank', rel: 'noopener noreferrer' }, '打开 Google 授权页'),
+              h('label', { className: 'dc-agy-login-label' }, '授权码', h('input', {
+                ref: input, type: 'password', autoComplete: 'off', spellCheck: false, required: true, maxLength: 2048,
+              }))),
+            h('div', { className: 'dc-agy-login-actions' },
+              h('button', { type: 'button', className: 'dc-btn', onClick: () => dialog.current.close() }, view.stage === 'done' ? '完成' : '关闭'),
+              view.stage === 'error' && h('button', { type: 'button', className: 'dc-btn primary', onClick: start }, '重新获取链接'),
+              view.stage === 'waiting' && h('button', { type: 'submit', className: 'dc-btn primary' }, '验证')))));
+    }
+
+    function AgyChatTabPage(props) {
+      ensureStyle();
+      const propSid = props?.sessionId || props?.session?.id || props?.agent?.session?.id || '';
+      const [busSid, setBusSid] = useState(sessionBus.sessionId);
+      const [viewSid, setViewSid] = useState(null);
+      const pageRef = useRef(null);
+      useEffect(() => sessionBus.subscribe(setBusSid), []);
+      useEffect(() => {
+        // A hot-reloaded view can mount before the native input slot publishes its session.
+        const container = pageRef.current?.closest('[data-conversation-content]');
+        if (!container) {
+          setViewSid(undefined);
+          return;
+        }
+        const syncSession = () => setViewSid(container.getAttribute('data-conversation-session') || '');
+        syncSession();
+        const observer = new MutationObserver(syncSession);
+        observer.observe(container, { attributes: true, attributeFilter: ['data-conversation-session'] });
+        return () => observer.disconnect();
+      }, []);
+      const sessionId = String(propSid || (viewSid === undefined ? busSid : viewSid) || '');
+
+      const [chatState, setChat] = useState(null);
+      const chat = chatState?.sessionId === sessionId ? chatState : agyChatCache.get(sessionId) || null;
+      const [historyError, setHistoryError] = useState('');
+      const [draft, setDraft] = useState('');
+      const [commandIndex, setCommandIndex] = useState(0);
+      const commandMenuId = useId();
+      const settingsId = useId();
+      const settingsRef = useRef(null);
+      const settingsButtonRef = useRef(null);
+      const [settingsOpen, setSettingsOpen] = useState(false);
+      const [syncDsh, setSyncDsh] = useState(true);
+      const [toast, setToast] = useState('');
+      const [err, setErr] = useState('');
+      const bodyRef = useRef(null);
+      const stickBottomRef = useRef(true);
+      const sessionScope = useRef(null);
+      const composingRef = useRef(false);
+      const textareaRef = useRef(null);
+
+      useEffect(() => {
+        const menu = settingsRef.current;
+        if (!menu) return;
+        const syncOpen = () => setSettingsOpen(menu.matches(':popover-open'));
+        const reposition = () => {
+          if (menu.matches(':popover-open') && settingsButtonRef.current) {
+            positionPopover(menu, settingsButtonRef.current);
+          }
+        };
+        menu.addEventListener('toggle', syncOpen);
+        window.addEventListener('resize', reposition);
+        return () => {
+          menu.removeEventListener('toggle', syncOpen);
+          window.removeEventListener('resize', reposition);
+        };
+      }, []);
+
+      useEffect(() => {
+        const menu = settingsRef.current;
+        if (menu?.matches(':popover-open')) menu.hidePopover();
+      }, [sessionId]);
+
+      const applyStreamEvent = useCallback((ev) => {
+        if (sessionScope.current?.id !== sessionId || !ev || typeof ev !== 'object') return;
+        if (ev.type === 'state' && ev.chat) {
+          setChat(previous => ({
+            ...ev.chat,
+            totalDshMessages: ev.chat.totalDshMessages ?? (previous?.sessionId === sessionId ? previous.totalDshMessages : undefined),
+          }));
+          return;
+        }
+        if (ev.type === 'start') {
+          setErr('');
+          setChat((prev) => {
+            const base = prev || { sessionId, messages: [] };
+            const existingIds = new Set((base.messages || []).map((m) => m.id));
+            const nextMsgs = [...(base.messages || [])];
+            if (ev.userMessage && !existingIds.has(ev.userMessage.id)) nextMsgs.push(ev.userMessage);
+            if (ev.assistantMessage && !existingIds.has(ev.assistantMessage.id)) nextMsgs.push(ev.assistantMessage);
+            return { ...base, status: 'streaming', currentStep: ev.step || '思考中...', messages: nextMsgs };
+          });
+          return;
+        }
+        if (ev.type === 'step') {
+          setChat((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  currentStep: ev.step || prev.currentStep,
+                  ...(ev.conversationId ? { conversationId: ev.conversationId } : {}),
+                }
+              : prev
+          );
+          return;
+        }
+        if (ev.type === 'delta') {
+          setChat((prev) => {
+            if (!prev) return prev;
+            const msgs = (prev.messages || []).map((m) =>
+              m.id === ev.messageId ? { ...m, text: (m.text || '') + (ev.delta || ''), status: 'streaming' } : m
+            );
+            return { ...prev, status: 'streaming', currentStep: ev.step || '生成中...', messages: msgs };
+          });
+          return;
+        }
+        if (ev.type === 'done' || ev.type === 'aborted' || ev.type === 'error') {
+          setChat((prev) => {
+            if (!prev) return prev;
+            const msgs = ev.message
+              ? (prev.messages || []).map((m) => (m.id === ev.message.id ? ev.message : m))
+              : prev.messages || [];
+            return {
+              ...prev,
+              status: ev.type === 'error' ? 'error' : 'idle',
+              currentStep: '',
+              warmProcessAlive: ev.type === 'done' ? true : prev.warmProcessAlive,
+              ...(ev.conversationId !== undefined ? { conversationId: ev.conversationId } : {}),
+              ...(typeof ev.syncedMessageCount === 'number' ? { syncedMessageCount: ev.syncedMessageCount } : {}),
+              ...(typeof ev.totalSyncedChars === 'number' ? { totalSyncedChars: ev.totalSyncedChars } : {}),
+              ...(typeof ev.lastContextTokens === 'number' ? { lastContextTokens: ev.lastContextTokens } : {}),
+              ...(typeof ev.lastNumTurns === 'number' ? { lastNumTurns: ev.lastNumTurns } : {}),
+              ...(typeof ev.compactCount === 'number' ? { compactCount: ev.compactCount } : {}),
+              ...(typeof ev.hasPendingHandover === 'boolean' ? { hasPendingHandover: ev.hasPendingHandover } : {}),
+              messages: msgs,
+            };
+          });
+          if (ev.type === 'done' && ev.compacted) {
+            setToast('已压缩当前 Antigravity 会话的上下文');
+          }
+          if (ev.type === 'error' && ev.error) setErr(ev.error);
+          return;
+        }
+        if (ev.type === 'reset') {
+          setChat((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'idle',
+                  currentStep: '',
+                  conversationId: '',
+                  syncedMessageCount: 0,
+                  totalSyncedChars: 0,
+                  lastContextTokens: 0,
+                  lastNumTurns: 0,
+                  compactCount: 0,
+                  hasPendingHandover: false,
+                  messages: [],
+                }
+              : prev
+          );
+        }
+      }, [sessionId]);
+
+      const scrollToBottom = useCallback(() => {
+        const doScroll = () => {
+          const el = bodyRef.current;
+          if (!el) return;
+          if (el.scrollHeight > el.clientHeight + 2) {
+            el.scrollTop = el.scrollHeight;
+          }
+        };
+        doScroll();
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            doScroll();
+            requestAnimationFrame(doScroll);
+          });
+        }
+      }, []);
+
+      const runStream = useCallback(async payload => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId) return;
+        scope.stream?.abort();
+        const controller = new AbortController();
+        scope.stream = controller;
+        scope.streamRevision += 1;
+        try {
+          await streamAgyChat({ ...payload, sessionId }, event => {
+            if (sessionScope.current === scope && scope.stream === controller) applyStreamEvent(event);
+          }, controller.signal);
+        } finally {
+          if (scope.stream === controller) scope.stream = null;
+        }
+      }, [sessionId, applyStreamEvent]);
+
+      const loadState = useCallback((includeDshMessageCount = false) => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId) return;
+        if (scope.request) return scope.request;
+        const streamRevision = scope.streamRevision;
+        const signal = AbortSignal.any([scope.controller.signal, AbortSignal.timeout(5000)]);
+        scope.request = callApi({ op: 'agyChatState', sessionId, includeDshMessageCount }, signal)
+          .then(data => {
+            if (sessionScope.current !== scope || scope.streamRevision !== streamRevision) return;
+            if (!data?.ok || data.chat?.sessionId !== sessionId) throw new Error(data?.error || '无法读取 Antigravity 历史');
+            scope.historyLoaded = true;
+            scope.failures = 0;
+            if (Number.isFinite(data.chat.totalDshMessages)) scope.countAt = Date.now();
+            setHistoryError('');
+            setChat(previous => {
+              const prior = previous?.sessionId === sessionId ? previous : null;
+              const incoming = { ...data.chat, totalDshMessages: data.chat.totalDshMessages ?? prior?.totalDshMessages };
+              return sameAgyChat(prior, incoming) ? prior : incoming;
+            });
+            if (data.chat.status === 'streaming' && !scope.stream) {
+              runStream({ op: 'attach', includeDshMessageCount: false }).catch(() => {});
+            }
+          })
+          .catch(() => {
+            if (sessionScope.current === scope && !scope.controller.signal.aborted) {
+              scope.failures += 1;
+              setHistoryError('Antigravity 历史连接暂时不可用，正在重连。');
+            }
+          })
+          .finally(() => { scope.request = null; });
+        return scope.request;
+      }, [sessionId, runStream]);
+
+      useEffect(() => {
+        setChat(agyChatCache.get(sessionId) || null);
+        setHistoryError('');
+        setErr('');
+        stickBottomRef.current = true;
+        if (!sessionId) return;
+        const scope = {
+          id: sessionId, controller: new AbortController(), stream: null, request: null,
+          historyLoaded: false, countAt: 0, streamRevision: 0, failures: 0,
+        };
+        sessionScope.current = scope;
+        let timer;
+        const refresh = async () => {
+          if (scope.controller.signal.aborted) return;
+          if (!scope.stream) await loadState(scope.historyLoaded && Date.now() - scope.countAt >= 15000);
+          if (scope.controller.signal.aborted) return;
+          const delay = scope.failures ? Math.min(8000, 1000 * 2 ** Math.min(scope.failures, 3)) : 2500;
+          timer = setTimeout(refresh, delay);
+        };
+        refresh();
+        return () => {
+          scope.controller.abort();
+          scope.stream?.abort();
+          clearTimeout(timer);
+          if (sessionScope.current === scope) sessionScope.current = null;
+        };
+      }, [sessionId, loadState]);
+
+      useEffect(() => {
+        if (chatState?.sessionId !== sessionId || chatState.status === 'streaming') return;
+        agyChatCache.delete(sessionId);
+        agyChatCache.set(sessionId, chatState);
+        if (agyChatCache.size > 6) agyChatCache.delete(agyChatCache.keys().next().value);
+      }, [chatState, sessionId]);
+
+      // Auto-scroll to latest message whenever the tab becomes visible again (e.g. hidden -> shown)
+      useEffect(() => {
+        const el = bodyRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        let wasHidden = el.clientHeight === 0;
+        const ro = new ResizeObserver(() => {
+          const isHidden = el.clientHeight === 0;
+          if (wasHidden && !isHidden) {
+            stickBottomRef.current = true;
+            scrollToBottom();
+          } else if (!isHidden && stickBottomRef.current) {
+            scrollToBottom();
+          }
+          wasHidden = isHidden;
+        });
+        ro.observe(el);
+        return () => ro.disconnect();
+      }, [scrollToBottom]);
+
+      useEffect(() => {
+        if (!stickBottomRef.current) return;
+        scrollToBottom();
+      }, [chat?.messages, chat?.currentStep, scrollToBottom]);
+
+      const isStreaming = chat?.status === 'streaming';
+      const commands = [
+        { name: '/compact', description: '为当前 Antigravity 会话生成压缩检查点', run: () => handleCompact() },
+        { name: '/stop', description: '停止当前 Antigravity 回复', run: () => handleAbort() },
+        { name: '/help', description: '显示可用的本地命令', run: () => {
+          setErr('');
+          setToast('可用命令：/compact 压缩续聊 · /stop 停止回复 · /help 显示帮助');
+        } },
+      ];
+      const commandPrefix = draft.match(/^\s*(\/[^\s]*)$/)?.[1]?.toLowerCase();
+      const commandSuggestions = commandPrefix && commandIndex >= 0
+        ? commands.filter((command) => command.name.startsWith(commandPrefix))
+        : [];
+      const models = chat?.agyStatus?.models || [];
+      const hasDshMessageCount = Number.isFinite(chat?.totalDshMessages);
+      const unsyncedCount = Math.max(0, Number(chat?.totalDshMessages || 0) - Number(chat?.syncedMessageCount || 0));
+      const fmtChars = (n) => {
+        const v = Number(n || 0);
+        if (v <= 0) return '0 字';
+        return v >= 1000 ? `${(v / 1000).toFixed(1)}K 字` : `${v} 字`;
+      };
+      const fmtTokens = (n) => {
+        const v = Number(n || 0);
+        if (v <= 0) return '0';
+        return v >= 1000 ? `${(v / 1000).toFixed(v >= 100000 ? 0 : 1)}K` : String(v);
+      };
+      const contextTokens = Number(chat?.lastContextTokens || 0);
+      const compactThreshold = chat?.autoCompactTokens === 0 ? 0 : Number(chat?.autoCompactTokens || 180000);
+      const contextWarn =
+        contextTokens > 0 &&
+        ((compactThreshold > 0 && contextTokens >= compactThreshold * 0.8) || contextTokens >= 160000);
+
+      const runCommand = command => {
+        setDraft('');
+        setCommandIndex(0);
+        if (textareaRef.current) textareaRef.current.style.height = '44px';
+        command.run();
+      };
+
+      const handleSend = async (overrideText) => {
+        const text = String(overrideText !== undefined ? overrideText : draft).trim();
+        if (!text || !sessionId) return;
+        if (overrideText === undefined) {
+          const command = commands.find((item) => item.name === text.toLowerCase());
+          if (command) {
+            runCommand(command);
+            return;
+          }
+        }
+        const scope = sessionScope.current;
+        if (!chat || isStreaming || scope?.stream) return;
+        if (overrideText === undefined) {
+          setDraft('');
+          if (textareaRef.current) textareaRef.current.style.height = '44px';
+        }
+        setErr('');
+        setToast('');
+        stickBottomRef.current = true;
+        try {
+          await runStream({
+            op: 'send', text, mode: chat.mode || 'accept-edits', model: chat.model || '',
+            syncDshHistory: syncDsh, includeTools: Boolean(chat.syncIncludeTools),
+          });
+        } catch (e) {
+          if (sessionScope.current === scope && e?.name !== 'AbortError') {
+            setErr(e?.message || String(e));
+            loadState();
+          }
+        }
+      };
+
+      const handleAbort = async () => {
+        if (!sessionId) return;
+        try {
+          const res = await callApi({ op: 'agyChatAbort', sessionId });
+          if (!res?.ok) throw new Error(res?.error || '无法停止 Antigravity 回复');
+          setErr('');
+          setToast(res.aborted ? '' : '当前没有正在生成的回复。');
+          await loadState();
+        } catch (e) {
+          setErr(e?.message || String(e));
+        }
+      };
+
+      const handleCompact = async () => {
+        if (!sessionId) return;
+        setErr('');
+        const scope = sessionScope.current;
+        if (!chat || isStreaming || scope?.stream || !chat.conversationId) {
+          const waiting = isStreaming || scope?.stream;
+          setToast(waiting ? '请等本轮回复结束后再压缩。' : chat ? '还没有可压缩的 Antigravity 对话。' : '正在加载会话，请稍后再压缩。');
+          return;
+        }
+        setToast('');
+        stickBottomRef.current = true;
+        try {
+          await runStream({ op: 'compact', reason: 'manual' });
+        } catch (e) {
+          if (sessionScope.current === scope && e?.name !== 'AbortError') {
+            setErr(e?.message || String(e));
+            loadState();
+          }
+        }
+      };
+
+      const handleReset = async () => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId) return;
+        try {
+          scope.stream?.abort();
+          scope.streamRevision += 1;
+          const res = await callApi({ op: 'agyChatReset', sessionId }, scope.controller.signal);
+          if (sessionScope.current !== scope) return;
+          if (!res?.ok || !res.chat) throw new Error(res?.error || '无法开启 Antigravity 新对话');
+          setChat(res.chat);
+          setErr('');
+          setToast('已开启全新的 Antigravity 对话');
+        } catch (e) {
+          if (sessionScope.current === scope) setErr(e?.message || String(e));
+        }
+      };
+
+      const handleConfigChange = async (patch) => {
+        if (!sessionId) return;
+        try {
+          await callApi({ op: 'setSessionAgyConfig', sessionId, patch });
+          await loadState();
+        } catch (e) {
+          setErr(e?.message || String(e));
+        }
+      };
+
+      const handleDispatch = async (msgText) => {
+        if (!sessionId || !msgText) return;
+        try {
+          const res = await callApi({ op: 'agyChatDispatch', sessionId, text: msgText });
+          if (res?.ok) {
+            setToast(res.note || '已派发给 DSH 执行');
+            setErr('');
+          } else {
+            setErr(res?.error || '派发失败');
+          }
+        } catch (e) {
+          setErr(e?.message || String(e));
+        }
+      };
+
+      const handleCopy = (text) => {
+        try {
+          navigator.clipboard?.writeText?.(String(text || ''));
+          setToast('已复制到剪贴板');
+        } catch {
+          // ignore
+        }
+      };
+
+      const messages = chat?.messages || [];
+      const showSettings = e => {
+        const menu = settingsRef.current;
+        const trigger = e.currentTarget;
+        if (menu.matches(':popover-open')) {
+          menu.hidePopover();
+          return;
+        }
+        menu.showPopover({ source: trigger });
+        positionPopover(menu, trigger);
+        menu.querySelector('input')?.focus({ preventScroll: true });
+      };
+
+      const settings = [
+        {
+          id: 'sync',
+          label: unsyncedCount ? `同步 DSH 上下文 (+${unsyncedCount})` : '同步 DSH 上下文',
+          checked: syncDsh,
+          change: setSyncDsh,
+        },
+        {
+          id: 'tools',
+          label: '附带工具详情',
+          checked: Boolean(chat?.syncIncludeTools),
+          disabled: !syncDsh,
+          change: syncIncludeTools => handleConfigChange({ syncIncludeTools }),
+        },
+        {
+          id: 'dispatch',
+          label: '自动指挥 DSH',
+          checked: chat?.autoDispatch !== false,
+          change: autoDispatch => handleConfigChange({ autoDispatch }),
+        },
+        {
+          id: 'feedback',
+          label: '完工自动回传验收',
+          checked: chat?.autoFeedback !== false,
+          change: autoFeedback => handleConfigChange({ autoFeedback }),
+        },
+      ];
+      const settingsMenu = h('div', {
+        id: settingsId, ref: settingsRef, popover: 'auto', role: 'dialog',
+        'aria-labelledby': `${settingsId}-title`, className: 'dc-settings-menu',
+      },
+      h('div', { id: `${settingsId}-title`, className: 'dc-settings-heading' }, '对话设置'),
+      h('div', { className: 'dc-settings-grid' }, settings.map(setting => h('label', {
+        key: setting.id, className: 'dc-settings-item',
+      }, h('input', {
+        type: 'checkbox', checked: setting.checked, disabled: setting.disabled,
+        onChange: e => setting.change(e.currentTarget.checked),
+      }), h('span', null, setting.label)))),
+      h('div', { className: 'dc-settings-selects' },
+        h('label', { className: 'dc-settings-field' }, '联动轮数上限', h('select', {
+          className: 'dc-select', value: String(chat?.maxAutoRounds ?? 10),
+          onChange: e => handleConfigChange({ maxAutoRounds: Number(e.currentTarget.value) }),
+        }, [3, 5, 10, 20, 0].map(rounds => h('option', { key: rounds, value: String(rounds) },
+          rounds ? `${rounds} 轮` : '不限')))),
+        h('label', { className: 'dc-settings-field' }, '自动压缩阈值', h('select', {
+          className: 'dc-select', value: String(compactThreshold),
+          onChange: e => handleConfigChange({ autoCompactTokens: Number(e.currentTarget.value) }),
+        }, [120000, 180000, 250000, 0].map(tokens => h('option', { key: tokens, value: String(tokens) },
+          tokens ? `${fmtTokens(tokens)} tokens` : '关闭'))))));
+
+      return h(
+        'div',
+        { className: 'dc-chat-page', ref: pageRef },
+        h(
+          'div',
+          { className: 'dc-chat-head' },
+          h('div', { className: 'dc-chat-head-status' },
+          h('span', { className: `dc-dot ${isStreaming ? 'warn' : chat?.agyStatus?.available ? 'on' : ''}`, 'aria-hidden': true }),
+          h('strong', { className: 'dc-chat-head-title' }, 'Antigravity 对话'),
+          h(
+            'span',
+            { className: 'dc-badge' },
+            isStreaming
+              ? chat?.currentStep || '生成中...'
+              : chat?.warmProcessAlive
+              ? '热进程就绪'
+              : chat?.agyStatus?.available
+              ? `就绪${chat.agyStatus.version ? ` v${chat.agyStatus.version}` : ''}`
+              : '检测中'
+          ),
+          h(
+            'span',
+            {
+              className: 'dc-badge',
+              title:
+                '增量同步当前 DSH「对话」页的新增消息给 Antigravity（默认精简模式：自动略去回声与常规工具噪音，只保留对话正文与工具报错）',
+            },
+            `DSH 上下文：${hasDshMessageCount ? `${chat.syncedMessageCount || 0}/${chat.totalDshMessages}` : '计数中'}${
+              chat?.totalSyncedChars > 0 ? ` · 累计 ${fmtChars(chat.totalSyncedChars)}` : ''
+            }${unsyncedCount > 0 ? ` (+${unsyncedCount} 待同步)` : ''}`
+          ),
+          (contextTokens > 0 || chat?.hasPendingHandover || chat?.compactCount > 0) &&
+            h(
+              'span',
+              {
+                className: `dc-badge ${contextWarn ? 'warn' : ''}`,
+                title: 'Antigravity 当前上下文用量。达到阈值时在当前会话内压缩。',
+              },
+              chat?.hasPendingHandover
+                ? 'AGY 有待续接的旧交接单'
+                : contextTokens > 0 ? `AGY 上下文：${fmtTokens(contextTokens)} tok${
+                    chat?.compactCount > 0 ? ` · 已压缩 ${chat.compactCount} 次` : ''
+                  }` : `AGY 已压缩 ${chat.compactCount} 次`
+            )
+          ),
+          h('div', { className: 'dc-chat-head-tools' },
+          h(
+            'select',
+            {
+              className: 'dc-select',
+              'aria-label': 'Antigravity 模型',
+              value: chat?.model || '',
+              disabled: !chat || isStreaming,
+              onChange: (e) => handleConfigChange({ model: e.target.value }),
+            },
+            h('option', { value: '' }, '模型：默认'),
+            models.map((m) => h('option', { key: m.id, value: m.id }, m.name || m.id))
+          ),
+          h(
+            'select',
+            {
+              className: 'dc-select',
+              'aria-label': 'Antigravity 权限模式',
+              value: chat?.mode || 'accept-edits',
+              disabled: !chat || isStreaming,
+              onChange: (e) => handleConfigChange({ mode: e.target.value }),
+            },
+            h('option', { value: 'accept-edits' }, 'accept-edits（可改文件）'),
+            h('option', { value: 'plan' }, 'plan（只读讨论/审查）'),
+            h('option', { value: 'auto' }, 'auto（自动）')
+          ),
+          h('div', { className: 'dc-chat-head-actions' }, h(
+            'button',
+            {
+              className: 'dc-btn',
+              disabled: isStreaming || !chat?.conversationId,
+              title: '在当前 Antigravity 会话内压缩上下文，保留聊天记录',
+              onClick: handleCompact,
+            },
+            '压缩续聊'
+          ),
+          h('button', { className: 'dc-btn', disabled: !chat, onClick: handleReset }, '新对话'),
+          h(AgyLoginButton, { key: sessionId, disabled: !sessionId, onSuccess: () => loadState() })))
+        ),
+        h(
+          'div',
+          {
+            className: 'dc-chat-body',
+            ref: bodyRef,
+            onScroll: (e) => {
+              const el = e.currentTarget;
+              if (el.clientHeight > 0) {
+                stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+              }
+            },
+          },
+          h(
+            'div',
+            { className: 'dc-chat-inner' },
+            (!chat || historyError) && h('div', { className: 'dc-chat-state', role: 'status' },
+              historyError ? (chat ? `${historyError} 当前显示已加载的记录。` : historyError)
+                : sessionId ? '正在加载 Antigravity 历史…' : '正在连接 DSH 会话…',
+              historyError && h('button', { className: 'dc-btn', type: 'button', onClick: () => loadState() }, '立即重试')),
+            chat && !historyError && messages.length === 0 &&
+              h(
+                'div',
+                { className: 'dc-card', style: { padding: '20px 22px', gap: 12 } },
+                h('strong', { style: { fontSize: 15 } }, '开始 Antigravity 对话'),
+                h(
+                  'div',
+                  { className: 'dc-row', style: { paddingTop: 4 } },
+                  h(
+                    'button',
+                    { className: 'dc-chip-btn', onClick: () => handleSend('看看当前 DSH 之前的对话记录，帮我找找问题和隐患，有不合理的地方直接反驳我。') },
+                    '看看当前 DSH 之前的对话，找找问题'
+                  ),
+                  h(
+                    'button',
+                    { className: 'dc-chip-btn', onClick: () => handleSend('先别改代码，结合当前工作区和我讨论一下最佳实现方案，有不清楚的直接问我。') },
+                    '先只读讨论方案，鼓励挑刺和提问'
+                  )
+                )
+              ),
+            messages.map((m) =>
+              m.role === 'user'
+                ? h(
+                    'div',
+                    { key: m.id, className: 'dc-msg-user' },
+                    (m.isAutoFeedback || m.syncedDshCount > 0) &&
+                      h(
+                        'div',
+                        { className: 'dc-muted', style: { fontSize: 11, marginBottom: 4 } },
+                        m.isAutoFeedback
+                          ? `DSH 自动回传验收${
+                              m.syncedDshCount > 0
+                                ? ` · 新增 ${m.syncedDshCount} 段${m.syncedDshChars > 0 ? `（${fmtChars(m.syncedDshChars)}）` : ''}`
+                                : ''
+                            }`
+                          : `已附带 ${m.syncedDshCount} 段 DSH 上下文${m.syncedDshChars > 0 ? `（${fmtChars(m.syncedDshChars)}）` : ''}`
+                      ),
+                    m.text
+                  )
+                : h(
+                    'div',
+                    {
+                      key: m.id,
+                      className: `dc-msg-agy ${m.status === 'error' ? 'err' : ''} ${m.kind === 'compact' ? 'compact' : ''}`,
+                    },
+                    h(
+                      'div',
+                      { className: 'dc-msg-meta' },
+                      h(
+                        'strong',
+                        { style: { color: 'var(--dsw-alias-label-primary,inherit)' } },
+                        m.kind === 'compact' ? '上下文压缩' : 'Antigravity'
+                      ),
+                      m.kind === 'compact' && m.status === 'done' &&
+                        h(
+                          'span',
+                          { className: 'dc-badge warn' },
+                          m.beforeTokens > 0 ? `已压缩 · 原上下文 ${fmtTokens(m.beforeTokens)} tok` : '已压缩'
+                        ),
+                      m.model && h('span', { className: 'dc-badge' }, m.model),
+                      m.mode && m.kind !== 'compact' && h('span', { className: 'dc-badge' }, m.mode),
+                      m.contextTokens > 0 &&
+                        m.kind !== 'compact' &&
+                        h('span', { className: 'dc-badge' }, `${fmtTokens(m.contextTokens)} tok`),
+                      m.status === 'streaming' &&
+                        h('span', { className: 'dc-badge' }, chat?.currentStep || '生成中...'),
+                      m.status === 'aborted' && h('span', { className: 'dc-badge' }, '已停止'),
+                      h(AgyElapsedTime, { message: m })
+                    ),
+                    m.kind === 'compact' && m.status !== 'streaming' && m.status !== 'error' && m.text?.trim()
+                      ? h(LegacyAgyHandover, { text: m.text })
+                      : renderRichMessage(m.text, m.status === 'streaming'),
+                    m.dispatchedToDsh &&
+                      h(
+                        'div',
+                        {
+                          className: 'dc-row',
+                          style: {
+                            padding: '6px 10px',
+                            borderRadius: 8,
+                            fontSize: 12,
+                            border:
+                              m.dispatchedToDsh.target === 'error'
+                                ? '1px solid rgba(239,68,68,.4)'
+                                : m.dispatchedToDsh.target === 'guard'
+                                ? '1px solid rgba(245,158,11,.45)'
+                                : '1px solid rgba(16,185,129,.4)',
+                            background:
+                              m.dispatchedToDsh.target === 'error'
+                                ? 'rgba(239,68,68,.07)'
+                                : m.dispatchedToDsh.target === 'guard'
+                                ? 'rgba(245,158,11,.08)'
+                                : 'rgba(16,185,129,.08)',
+                          },
+                        },
+                        h(
+                          'span',
+                          null,
+                          `${
+                            m.dispatchedToDsh.target === 'error' || m.dispatchedToDsh.target === 'guard' ? '⚠ ' : '✓ '
+                          }${m.dispatchedToDsh.note || '已自动下发给 DSH 执行'}`
+                        )
+                      ),
+                    m.status !== 'streaming' &&
+                      m.text &&
+                      m.kind !== 'compact' &&
+                      h(
+                        'div',
+                        { className: 'dc-row', style: { paddingTop: 4 } },
+                        h(
+                          'button',
+                          {
+                            className: `dc-btn ${m.dispatchedToDsh ? '' : 'primary'}`,
+                            onClick: () => handleDispatch(m.text),
+                          },
+                          m.dispatchedToDsh ? '再次派给 DSH / 集群' : '派给 DSH / 集群执行'
+                        ),
+                        h(
+                          'button',
+                          {
+                            className: 'dc-btn',
+                            onClick: () => handleCopy(m.text),
+                          },
+                          '复制'
+                        )
+                      )
+                  )
+            )
+          )
+        ),
+        h(
+          'div',
+          { className: 'dc-chat-foot' },
+          (err || toast) && h('div', { className: `dc-command-feedback${err ? ' err' : ''}` },
+            h('span', { role: err ? 'alert' : 'status' }, err || toast),
+            h('button', { type: 'button', className: 'dc-btn', onClick: () => { setErr(''); setToast(''); } }, '关闭')),
+          h(
+            'div',
+            { className: 'dc-composer-wrap' },
+          commandSuggestions.length > 0 && h('div', { id: commandMenuId, className: 'dc-command-menu', role: 'listbox', 'aria-label': '可用命令' },
+            commandSuggestions.map((command, index) => h('button', {
+              id: `${commandMenuId}-${index}`,
+              key: command.name,
+              type: 'button',
+              tabIndex: -1,
+              className: 'dc-command-option',
+              role: 'option',
+              'aria-selected': index === commandIndex,
+              onMouseEnter: () => setCommandIndex(index),
+              onMouseDown: (e) => e.preventDefault(),
+              onClick: () => { runCommand(command); textareaRef.current?.focus(); },
+            }, h('span', { className: 'dc-command-name' }, command.name), h('span', { className: 'dc-command-desc' }, command.description)))
+          ),
+          h('div', { className: 'dc-composer' },
+            h('textarea', {
+              ref: textareaRef,
+              className: 'dc-textarea',
+              placeholder: sessionId
+                ? '给 Antigravity 发送消息，输入 / 查看命令…'
+                : '请先打开或创建一个 DSH 会话…',
+              'aria-label': 'Antigravity 消息（Enter 发送，Shift+Enter 换行）',
+              'aria-autocomplete': 'list',
+              'aria-controls': commandSuggestions.length ? commandMenuId : undefined,
+              'aria-activedescendant': commandSuggestions.length ? `${commandMenuId}-${commandIndex}` : undefined,
+              value: draft,
+              disabled: !sessionId,
+              onCompositionStart: () => {
+                composingRef.current = true;
+              },
+              onCompositionEnd: () => {
+                composingRef.current = false;
+              },
+              onBlur: () => setCommandIndex(-1),
+              onChange: (e) => {
+                setDraft(e.target.value);
+                setCommandIndex(0);
+                e.target.style.height = '44px';
+                e.target.style.height = `${Math.min(180, e.target.scrollHeight)}px`;
+              },
+              onKeyDown: (e) => {
+                if (composingRef.current || e.nativeEvent?.isComposing) return;
+                if (commandSuggestions.length && e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCommandIndex(-1);
+                  return;
+                }
+                if (commandSuggestions.length && e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setCommandIndex((index) => (index + 1) % commandSuggestions.length);
+                  return;
+                }
+                if (commandSuggestions.length && e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setCommandIndex((index) => (index - 1 + commandSuggestions.length) % commandSuggestions.length);
+                  return;
+                }
+                if (commandSuggestions.length && e.key === 'Tab') {
+                  if (e.shiftKey) {
+                    setCommandIndex(-1);
+                    return;
+                  }
+                  e.preventDefault();
+                  const command = commandSuggestions[commandIndex] || commandSuggestions[0];
+                  setDraft(`${command.name} `);
+                  return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  if (commandSuggestions.length) {
+                    runCommand(commandSuggestions[commandIndex] || commandSuggestions[0]);
+                  } else handleSend();
+                }
+              },
+            }),
+            h('div', { className: 'dc-composer-tools' },
+              h('button', {
+                type: 'button', className: 'dc-composer-tool-btn', ref: settingsButtonRef,
+                'aria-haspopup': 'dialog', 'aria-expanded': settingsOpen, 'aria-controls': settingsId,
+                disabled: !chat, onClick: showSettings,
+              }, '对话设置', h('span', { className: 'dc-hero-chevron', 'aria-hidden': true })),
+              isStreaming
+                ? h('button', { type: 'button', className: 'dc-btn dc-composer-send danger', onClick: handleAbort }, '停止')
+                : h('button', {
+                  type: 'button', className: 'dc-btn dc-composer-send primary',
+                  disabled: !draft.trim() || !chat, onClick: () => handleSend(),
+                }, '发送')
+            ),
+            settingsMenu
+            )
+          )
+        )
+      );
+    }
+
     function apply(ctx) {
       const slots = ctx?.get?.('slots') || ctx?.slots;
       if (!slots) return;
       ensureStyle();
+      // Native streaming Antigravity chat tab right beside 对话 / 轨迹 / 上下文 / 集群
+      slots.inject('conversation.view', () =>
+        slots.register(
+          { name: 'conversation.view', id: 'dsh-cluster-agy', order: 34, label: () => 'Antigravity' },
+          (props) => h(AgyChatTabPage, props)
+        )
+      );
       // Native conversation view tab (same exact slot as dsh-context's 上下文 / 编队 tabs!)
       slots.inject('conversation.view', () =>
         slots.register(

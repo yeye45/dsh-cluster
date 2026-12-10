@@ -28,6 +28,9 @@
   - 支持 `Main` 纠偏快车道（`directive`）与右侧栏应急直插纠偏（自动同步通知 `Plan` & `Main`）。
 - **原生 DSH UI**
   - 会话顶栏 `集群: 关` 开关胶囊 + 可拖动/一键靠左靠右停靠的「Agent 集群控制台」（代理树、经验板、Inbox/检查点、角色与模型），与 `dsh-purge`、`dsh-prompt-scope`、`dsh-pocket`、`dsh-context` 等插件零冲突共存。
+- **Antigravity 外援**
+  - 在独立面板里流式对话，按需同步 DSH 上下文，也可以把 Antigravity 配为集群角色的执行引擎。
+  - 支持用官方 CLI 的 `/compact` 在原会话内压缩上下文，以及在 DSH 面板里粘贴 Google 授权码登录。
 
 ## 安装
 
@@ -54,6 +57,24 @@ dsh plugin --profile desktop add https://github.com/yeye45/dsh-cluster/archive/r
 - 或在聊天框使用零 token 斜杠命令：
   - `/cluster on [async-standard|async-strict-review|unified-direct|redteam-async]`
   - `/cluster off` / `/cluster drain` / `/cluster status` / `/cluster reset-plan`
+
+### Antigravity 登录
+
+在 DSH 的 **Antigravity** 面板点击 **登录**，打开 Google 授权页。完成授权后，把网页上的授权码粘贴到 DSH 的登录对话框，点击 **验证**。需要支持 `acp --login` 的官方 Antigravity CLI。
+
+### Antigravity CLI 后台设置
+
+如果 DSH 后台启动的 `agy` 无法直连 Google，可在该 profile 的 `cordis.patch.yml` 指定已经可用的本地代理。把地址和端口替换为实际使用的值。
+
+```yaml
+- id: dsh-cluster
+  config:
+    agyProxy: 'http://127.0.0.1:7897'
+```
+
+这个设置仅传给插件启动的 `agy` 进程。省略时，`agy` 继承 DSH 的环境变量。
+
+如果 Windows 在 `agy` 后台检查更新时闪出控制台，可在同一 `config` 下加 `agyDisableAutoUpdate: true`。这只关闭 DSH 启动的 `agy` 的自动更新检查，仍可在终端运行 `agy update`。
 
 ## 测试
 
