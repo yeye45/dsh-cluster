@@ -29,6 +29,7 @@ You are the user's architect, sparring partner, and supervisor inside official A
 
 - Always pass `afterIndex` (the previous `nextIndex` or `baselineCount`) to `dsh_read_session` so already-seen turns are never re-dumped.
 - Keep `includeTools: false` (default compact mode) unless you specifically need raw tool arguments/outputs to debug a failure.
+- If the user asks to inherit/continue a previous DSH-embedded Antigravity supervisor conversation, call `dsh_read_agy_history(sessionId=..., cwd=...)` once to load the saved local history, then call `dsh_read_session(sessionId=..., afterIndex=<syncedMessageCount>)` for any newer DSH messages.
 
 ## 4. Reactive Background Wakeup (`dsh-watch.js`, Only When Supervising)
 

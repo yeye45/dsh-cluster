@@ -328,7 +328,25 @@ test('DSH MCP bridge enforces token auth, explicit binding, incremental compact 
   assert.match(passiveWatchOutput, /已将 batch size 调整为 8/);
   assert.match(passiveWatchOutput, /NEXT_INDEX=7/);
 
-  // 6. Unbind cleans up binding so subsequent implicit calls require re-binding
+  // 6. Legacy AGY history export via dsh_read_agy_history lets a new Antigravity chat inherit saved supervisor turns
+  host.plugin.store.setSessionAgyConfig('session-aaa-111111', {
+    conversationId: 'legacy-agy-conv-999',
+    cwd: wsA,
+    syncedMessageCount: 5,
+    chatMessages: [
+      { id: 'm1', role: 'user', text: '盯紧 train7 清洗规则', createdAt: '2026-12-17T00:10:00.000Z' },
+      { id: 'm2', role: 'assistant', text: '收到，绝不修改原图目录。', createdAt: '2026-12-17T00:10:05.000Z' },
+    ],
+  });
+  const legacyRes = await sendRpc('tools/call', {
+    name: 'dsh_read_agy_history',
+    arguments: { cwd: wsA },
+  });
+  assert.equal(legacyRes.result.isError, false);
+  assert.match(legacyRes.result.content[0].text, /legacy-agy-conv-999/);
+  assert.match(legacyRes.result.content[0].text, /绝不修改原图目录/);
+
+  // 7. Unbind cleans up binding so subsequent implicit calls require re-binding
   const unbindRes = await sendRpc('tools/call', {
     name: 'dsh_bind',
     arguments: { cwd: wsA, clear: true },

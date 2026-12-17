@@ -184,6 +184,32 @@ const TOOLS = [
     },
   },
   {
+    name: 'dsh_read_agy_history',
+    description:
+      'Read saved legacy Antigravity supervisor chat history stored locally in dsh-cluster state.json (up to the latest 40 turns) so a fresh official Antigravity conversation can seamlessly inherit prior context and decisions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: {
+          type: 'string',
+          description: 'Optional DSH session ID whose saved Antigravity chat history to read. If omitted, picks the bound session or most recent saved history for cwd.',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional workspace directory path to locate the most recent saved Antigravity history.',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum recent messages to include (default 40).',
+        },
+        maxChars: {
+          type: 'number',
+          description: 'Maximum characters to return (default 18000).',
+        },
+      },
+    },
+  },
+  {
     name: 'dsh_cluster_status',
     description:
       'Inspect the dsh-cluster orchestration status for a DSH session: template, active worker tree, pending Plan inbox, recent checkpoints, and notices.',
@@ -338,6 +364,17 @@ function formatToolResult(toolName, data) {
     return parts.join('\n\n');
   }
 
+  if (toolName === 'dsh_read_agy_history') {
+    if (!data.found) {
+      return '未找到本地保存的原 Antigravity 监工历史记录。';
+    }
+    return [
+      `[原 DSH 内置 Antigravity 监工记录 | DSH会话=${data.sessionId} | 原AGY=${data.conversationId || '无'} | synced=${data.syncedMessageCount} | 展示 ${data.includedBlocks}/${data.includedBlocks + data.omittedBlocks} 段]`,
+      '',
+      data.text,
+    ].join('\n');
+  }
+
   return JSON.stringify(data, null, 2);
 }
 
@@ -367,6 +404,10 @@ export async function dispatchMcpTool(toolName, args = {}, { homeDir = '' } = {}
       { ...p, timeoutSec: clampedTimeoutSec },
       { homeDir, timeoutMs: (clampedTimeoutSec + 15) * 1000 }
     );
+    return { data, text: formatToolResult(toolName, data) };
+  }
+  if (toolName === 'dsh_read_agy_history') {
+    const data = await callBridgeRpc('read_agy_history', p, { homeDir });
     return { data, text: formatToolResult(toolName, data) };
   }
   if (toolName === 'dsh_cluster_status') {
