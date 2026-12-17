@@ -139,11 +139,24 @@ window.__ModuleLoader__.load({
   background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 12%,var(--dsw-alias-bg-layer-1,transparent));
   border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 24%,transparent);
   white-space:pre-wrap;word-break:break-word}
+.dc-msg-user-actions{display:flex;justify-content:flex-end;margin-top:4px;opacity:0;transition:opacity .15s}
+.dc-msg-user:hover .dc-msg-user-actions,.dc-msg-user:focus-within .dc-msg-user-actions{opacity:1}
+.dc-mini-link{border:none;background:transparent;padding:1px 4px;border-radius:4px;font:inherit;font-size:11px;
+  color:var(--dsw-alias-label-secondary,#71717a);cursor:pointer}
+.dc-mini-link:hover:not(:disabled){color:var(--dsw-alias-brand-primary,#2563eb);background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.12))}
+.dc-mini-link:disabled{opacity:.45;cursor:not-allowed}
 .dc-msg-agy{align-self:stretch;padding:12px 16px;border-radius:14px;
   border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));
   background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.03));display:flex;flex-direction:column;gap:8px}
 .dc-msg-agy.err{border-color:rgba(239,68,68,.45);background:rgba(239,68,68,.05)}
 .dc-msg-agy.compact{border-color:rgba(245,158,11,.45);background:rgba(245,158,11,.06)}
+.dc-msg-agy.inherit{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 36%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 5%,transparent)}
+.dc-inherit-banner{border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 38%,transparent);
+  background:color-mix(in srgb,var(--dsw-alias-brand-primary,#2563eb) 6%,transparent);
+  border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:8px}
+.dc-transfer-banner{border:1px solid rgba(245,158,11,.42);background:rgba(245,158,11,.07);
+  border-radius:10px;padding:10px 14px;font-size:12.5px;color:var(--dsw-alias-label-primary,#18181b)}
+.dc-inherit-manual{border-top:1px dashed var(--dsw-alias-border-l1,rgba(128,128,128,.25));padding-top:10px;display:flex;flex-direction:column;gap:8px}
 .dc-badge.warn{border-color:rgba(245,158,11,.55);background:rgba(245,158,11,.12);color:#b45309}
 .dc-msg-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;
   color:var(--dsw-alias-label-secondary,#71717a)}
@@ -365,13 +378,15 @@ window.__ModuleLoader__.load({
 
     function sameAgyChat(previous, next) {
       if (!previous) return false;
-      const { messages = [], agyStatus, ...fields } = next;
+      const { messages = [], agyStatus, forkContext, inheritCandidates, ...fields } = next;
       return Object.entries(fields).every(([key, value]) => previous[key] === value) &&
         JSON.stringify(previous.agyStatus) === JSON.stringify(agyStatus) &&
+        JSON.stringify(previous.forkContext || null) === JSON.stringify(forkContext || null) &&
+        JSON.stringify(previous.inheritCandidates || []) === JSON.stringify(inheritCandidates || []) &&
         previous.messages?.length === messages.length && messages.every((message, index) => {
           const old = previous.messages[index];
           return old.id === message.id && old.updatedAt === message.updatedAt && old.status === message.status &&
-            old.text === message.text && old.durationSeconds === message.durationSeconds &&
+            old.kind === message.kind && old.text === message.text && old.durationSeconds === message.durationSeconds &&
             old.dispatchedToDsh?.at === message.dispatchedToDsh?.at;
         });
     }
@@ -1297,6 +1312,85 @@ window.__ModuleLoader__.load({
           !snap?.isChildSession &&
             sessionId &&
             (() => {
+              const mcpInfo = snap?.mcpInfo || null;
+              const bridge = mcpInfo?.bridge || null;
+              const boundHere = Boolean(mcpInfo?.isCurrentSessionBound);
+              const otherBound =
+                mcpInfo?.workspaceBinding && mcpInfo.workspaceBinding.sessionId !== sessionId
+                  ? mcpInfo.workspaceBinding
+                  : null;
+              const copyBindPhrase = () => {
+                const phrase = mcpInfo?.cwd
+                  ? `请用 dsh-mcp 绑定并监督这个 DSH 会话：sessionId=${sessionId}，cwd=${mcpInfo.cwd}`
+                  : `请用 dsh-mcp 绑定并监督这个 DSH 会话：sessionId=${sessionId}`;
+                try {
+                  navigator.clipboard?.writeText?.(phrase);
+                  setErr('');
+                } catch {
+                  // ignore
+                }
+              };
+              return h(
+                'div',
+                { className: 'dc-card' },
+                h(
+                  'div',
+                  { className: 'dc-row' },
+                  h('span', { className: `dc-dot ${boundHere ? 'on' : bridge?.running ? 'warn' : ''}` }),
+                  h('strong', null, '外部 MCP 桥接（Antigravity / Codex 等）'),
+                  h(
+                    'span',
+                    { className: 'dc-badge' },
+                    bridge?.running
+                      ? `本机就绪 127.0.0.1:${bridge.port}${bridge.activeWatchers > 0 ? ` · 监听中(${bridge.activeWatchers})` : ''}`
+                      : '桥接未启动'
+                  ),
+                  boundHere && h('span', { className: 'dc-badge' }, '★ 当前为本工作区 MCP 绑定目标'),
+                  h('span', { className: 'dc-spacer' }),
+                  boundHere
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dc-btn',
+                          onClick: () => runAction({ op: 'mcpUnbind', cwd: mcpInfo?.cwd || '' }),
+                        },
+                        '取消 MCP 绑定'
+                      )
+                    : h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dc-btn primary',
+                          onClick: () => runAction({ op: 'mcpBind', cwd: mcpInfo?.cwd || '' }),
+                        },
+                        '设为本工作区 MCP 绑定目标'
+                      ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dc-btn',
+                      title: '复制绑定口令，粘贴到官方 Antigravity 对话即可直接绑定本会话',
+                      onClick: copyBindPhrase,
+                    },
+                    '复制绑定口令'
+                  )
+                ),
+                h(
+                  'div',
+                  { className: 'dc-muted' },
+                  boundHere
+                    ? '已绑定：在官方 Antigravity 中可直接通过 dsh-mcp 读取本会话、派发指令，并按需开启后台自动唤醒监听（未绑定时不打扰）。'
+                    : otherBound
+                    ? `当前工作区已绑定到会话 ${otherBound.sessionId.slice(-8)}；如果你刚分叉出本会话，点右侧按钮即可一键切换。`
+                    : '推荐用法：在官方 Antigravity 客户端通过 MCP 操控本机 DSH（零套壳风险，仅在绑定后启用）。'
+                )
+              );
+            })(),
+          !snap?.isChildSession &&
+            sessionId &&
+            (() => {
               const agyCfg = snap?.sessionAgyConfig || {};
               const agyProv = catalog.find((p) => p.id === 'agy');
               const agyModels = agyProv?.models || [];
@@ -1748,6 +1842,9 @@ window.__ModuleLoader__.load({
       const [syncDsh, setSyncDsh] = useState(true);
       const [toast, setToast] = useState('');
       const [err, setErr] = useState('');
+      const [inheritBusy, setInheritBusy] = useState(false);
+      const [rewindBusy, setRewindBusy] = useState(false);
+      const [manualSourceId, setManualSourceId] = useState('');
       const bodyRef = useRef(null);
       const stickBottomRef = useRef(true);
       const sessionScope = useRef(null);
@@ -1994,11 +2091,12 @@ window.__ModuleLoader__.load({
 
       const isStreaming = chat?.status === 'streaming';
       const commands = [
+        { name: '/rewind', description: '无痕回退上一轮（撤回并放回输入框，新开干净会话）', run: () => handleRewind() },
         { name: '/compact', description: '为当前 Antigravity 会话生成压缩检查点', run: () => handleCompact() },
         { name: '/stop', description: '停止当前 Antigravity 回复', run: () => handleAbort() },
         { name: '/help', description: '显示可用的本地命令', run: () => {
           setErr('');
-          setToast('可用命令：/compact 压缩续聊 · /stop 停止回复 · /help 显示帮助');
+          setToast('可用命令：/rewind 无痕回退上一轮 · /compact 压缩续聊 · /stop 停止回复 · /help 显示帮助');
         } },
       ];
       const commandPrefix = draft.match(/^\s*(\/[^\s]*)$/)?.[1]?.toLowerCase();
@@ -2097,6 +2195,57 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const handleRewind = async ({ turns = 1, toMessageId = '' } = {}) => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId || rewindBusy) return;
+        setErr('');
+        if (!chat || isStreaming || scope.stream) {
+          setToast(isStreaming || scope.stream ? '请先点击「停止」后再回退。' : '正在加载会话，请稍后再试。');
+          return;
+        }
+        const currentMessages = chat.messages || [];
+        if (!currentMessages.some((m) => m?.role === 'user')) {
+          setToast('没有可回退的上一轮对话。');
+          return;
+        }
+        setRewindBusy(true);
+        setToast('');
+        try {
+          const res = await callApi(
+            { op: 'agyChatRewind', sessionId, turns, toMessageId },
+            scope.controller.signal
+          );
+          if (sessionScope.current !== scope) return;
+          if (!res?.ok || !res.chat) throw new Error(res?.error || '回退失败');
+          stickBottomRef.current = true;
+          setChat(res.chat);
+          if (res.restoredDraft) {
+            setDraft(res.restoredDraft);
+            requestAnimationFrame(() => {
+              const ta = textareaRef.current;
+              if (ta) {
+                ta.style.height = '44px';
+                ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
+                ta.focus();
+              }
+            });
+          }
+          setToast(
+            res.restoredDraft
+              ? '已无痕回退，原消息已放回输入框（下一轮将用全新干净会话续聊）'
+              : res.wasAutoFeedback
+              ? '已无痕回退上一轮自动回传验收（下一轮将用全新干净会话续聊）'
+              : '已无痕回退（下一轮将用全新干净会话续聊）'
+          );
+        } catch (e) {
+          if (sessionScope.current === scope && e?.name !== 'AbortError') {
+            setErr(e?.message || String(e));
+          }
+        } finally {
+          if (sessionScope.current === scope) setRewindBusy(false);
+        }
+      };
+
       const handleReset = async () => {
         const scope = sessionScope.current;
         if (!scope || scope.id !== sessionId) return;
@@ -2109,6 +2258,53 @@ window.__ModuleLoader__.load({
           setChat(res.chat);
           setErr('');
           setToast('已开启全新的 Antigravity 对话');
+        } catch (e) {
+          if (sessionScope.current === scope) setErr(e?.message || String(e));
+        }
+      };
+
+      const inheritCandidates = Array.isArray(chat?.inheritCandidates) ? chat.inheritCandidates : [];
+      const selectedManualSourceId =
+        inheritCandidates.some((c) => c.sessionId === manualSourceId)
+          ? manualSourceId
+          : inheritCandidates[0]?.sessionId || '';
+
+      const handleInherit = async (fromSessionId, mode) => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId || !fromSessionId || inheritBusy) return;
+        setInheritBusy(true);
+        setErr('');
+        setToast('');
+        try {
+          const res = await callApi(
+            { op: 'agyChatInherit', sessionId, fromSessionId, mode },
+            scope.controller.signal
+          );
+          if (sessionScope.current !== scope) return;
+          if (!res?.ok || !res.chat) throw new Error(res?.error || '继承 Antigravity 失败');
+          stickBottomRef.current = true;
+          setChat(res.chat);
+          setToast(
+            mode === 'branch'
+              ? `已携带原会话（${fromSessionId.slice(-6)}）摘要开启独立分支，发送消息将自动注入背景`
+              : `已接管原会话（${fromSessionId.slice(-6)}）的 Antigravity 监工上下文`
+          );
+        } catch (e) {
+          if (sessionScope.current === scope && e?.name !== 'AbortError') {
+            setErr(e?.message || String(e));
+          }
+        } finally {
+          if (sessionScope.current === scope) setInheritBusy(false);
+        }
+      };
+
+      const handleDismissFork = async () => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId || inheritBusy) return;
+        try {
+          const res = await callApi({ op: 'agyChatDismissFork', sessionId }, scope.controller.signal);
+          if (sessionScope.current !== scope) return;
+          if (res?.ok && res.chat) setChat(res.chat);
         } catch (e) {
           if (sessionScope.current === scope) setErr(e?.message || String(e));
         }
@@ -2149,6 +2345,7 @@ window.__ModuleLoader__.load({
       };
 
       const messages = chat?.messages || [];
+      const hasRewindableTurn = messages.some((m) => m?.role === 'user');
       const showSettings = e => {
         const menu = settingsRef.current;
         const trigger = e.currentTarget;
@@ -2250,10 +2447,19 @@ window.__ModuleLoader__.load({
                 title: 'Antigravity 当前上下文用量。达到阈值时在当前会话内压缩。',
               },
               chat?.hasPendingHandover
-                ? 'AGY 有待续接的旧交接单'
+                ? 'AGY 有待续接交接单'
                 : contextTokens > 0 ? `AGY 上下文：${fmtTokens(contextTokens)} tok${
                     chat?.compactCount > 0 ? ` · 已压缩 ${chat.compactCount} 次` : ''
                   }` : `AGY 已压缩 ${chat.compactCount} 次`
+            ),
+          chat?.inheritedFrom &&
+            h(
+              'span',
+              {
+                className: 'dc-badge',
+                title: `继承自原 DSH 会话 ${chat.inheritedFrom}`,
+              },
+              `继承自 ${chat.inheritedFrom.slice(-6)}`
             )
           ),
           h('div', { className: 'dc-chat-head-tools' },
@@ -2314,6 +2520,70 @@ window.__ModuleLoader__.load({
               historyError ? (chat ? `${historyError} 当前显示已加载的记录。` : historyError)
                 : sessionId ? '正在加载 Antigravity 历史…' : '正在连接 DSH 会话…',
               historyError && h('button', { className: 'dc-btn', type: 'button', onClick: () => loadState() }, '立即重试')),
+            chat?.transferredTo && !chat?.conversationId &&
+              h(
+                'div',
+                { className: 'dc-transfer-banner', role: 'status' },
+                `当前会话的原 Antigravity 已过继给分叉会话 ${chat.transferredTo.slice(-6)}（历史记录仍保留在下方，直接发送消息将开启全新的 Antigravity 对话）。`
+              ),
+            chat && !historyError && !chat.conversationId && messages.length === 0 && chat.forkContext && !chat.forkOfferDismissed &&
+              h(
+                'div',
+                { className: 'dc-inherit-banner', role: 'region', 'aria-label': '继承原会话 Antigravity' },
+                h(
+                  'div',
+                  { className: 'dc-row' },
+                  h(
+                    'strong',
+                    null,
+                    `检测到分叉自原会话 ${chat.forkContext.sourceSessionId.slice(-6)} · 可继承原 Antigravity`
+                  ),
+                  h('span', { className: 'dc-badge' }, `${chat.forkContext.messageCount || 0} 条记录`),
+                  chat.forkContext.lastContextTokens > 0 &&
+                    h('span', { className: 'dc-badge' }, `${fmtTokens(chat.forkContext.lastContextTokens)} tok`),
+                  chat.forkContext.compactCount > 0 &&
+                    h('span', { className: 'dc-badge' }, `已压缩 ${chat.forkContext.compactCount} 次`),
+                  chat.forkContext.model && h('span', { className: 'dc-badge' }, chat.forkContext.model)
+                ),
+                chat.forkContext.lastSummary &&
+                  h('div', { className: 'dc-muted' }, `最近摘要：${chat.forkContext.lastSummary}`),
+                h(
+                  'div',
+                  { className: 'dc-row' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dc-btn primary',
+                      disabled: inheritBusy,
+                      title: '直接继承原 Antigravity 对话与聊天记录，同步游标自动对齐到分叉点，并解绑原会话以防串台',
+                      onClick: () => handleInherit(chat.forkContext.sourceSessionId, 'adopt'),
+                    },
+                    inheritBusy ? '处理中…' : '接管原 Antigravity（推荐）'
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dc-btn',
+                      disabled: inheritBusy,
+                      title: '保留原会话继续使用原 Antigravity，本分叉携带交接摘要开启全新独立对话（互不串台）',
+                      onClick: () => handleInherit(chat.forkContext.sourceSessionId, 'branch'),
+                    },
+                    '带摘要独立新开'
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dc-btn',
+                      disabled: inheritBusy,
+                      onClick: handleDismissFork,
+                    },
+                    '忽略'
+                  )
+                )
+              ),
             chat && !historyError && messages.length === 0 &&
               h(
                 'div',
@@ -2332,7 +2602,57 @@ window.__ModuleLoader__.load({
                     { className: 'dc-chip-btn', onClick: () => handleSend('先别改代码，结合当前工作区和我讨论一下最佳实现方案，有不清楚的直接问我。') },
                     '先只读讨论方案，鼓励挑刺和提问'
                   )
-                )
+                ),
+                !chat.conversationId && inheritCandidates.length > 0 &&
+                  h(
+                    'div',
+                    { className: 'dc-inherit-manual' },
+                    h('span', { className: 'dc-muted' }, '或从同工作区已有 Antigravity 会话继承：'),
+                    h(
+                      'div',
+                      { className: 'dc-row' },
+                      h(
+                        'select',
+                        {
+                          className: 'dc-select',
+                          style: { flex: '1 1 240px', maxWidth: '100%' },
+                          'aria-label': '选择要继承的原 Antigravity 会话',
+                          value: selectedManualSourceId,
+                          disabled: inheritBusy,
+                          onChange: (e) => setManualSourceId(e.target.value),
+                        },
+                        inheritCandidates.map((cand) =>
+                          h(
+                            'option',
+                            { key: cand.sessionId, value: cand.sessionId },
+                            `会话 ${cand.sessionId.slice(-6)} · ${cand.messageCount || 0} 条记录${
+                              cand.compactCount > 0 ? ` · 压缩 ${cand.compactCount} 次` : ''
+                            }${cand.lastSummary ? ` · ${cand.lastSummary.slice(0, 36)}` : ''}`
+                          )
+                        )
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dc-btn',
+                          disabled: inheritBusy || !selectedManualSourceId,
+                          onClick: () => handleInherit(selectedManualSourceId, 'adopt'),
+                        },
+                        '接管'
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dc-btn',
+                          disabled: inheritBusy || !selectedManualSourceId,
+                          onClick: () => handleInherit(selectedManualSourceId, 'branch'),
+                        },
+                        '带摘要独立新开'
+                      )
+                    )
+                  )
               ),
             messages.map((m) =>
               m.role === 'user'
@@ -2351,13 +2671,28 @@ window.__ModuleLoader__.load({
                             }`
                           : `已附带 ${m.syncedDshCount} 段 DSH 上下文${m.syncedDshChars > 0 ? `（${fmtChars(m.syncedDshChars)}）` : ''}`
                       ),
-                    m.text
+                    m.text,
+                    h(
+                      'div',
+                      { className: 'dc-msg-user-actions' },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dc-mini-link',
+                          disabled: isStreaming || rewindBusy,
+                          title: '无痕回退到这一轮：撤回本轮及之后的消息，并用此前摘要新开干净会话',
+                          onClick: () => handleRewind({ toMessageId: m.id }),
+                        },
+                        '↩ 回退到此'
+                      )
+                    )
                   )
                 : h(
                     'div',
                     {
                       key: m.id,
-                      className: `dc-msg-agy ${m.status === 'error' ? 'err' : ''} ${m.kind === 'compact' ? 'compact' : ''}`,
+                      className: `dc-msg-agy ${m.status === 'error' ? 'err' : ''} ${m.kind === 'compact' ? 'compact' : ''} ${m.kind === 'inherit' ? 'inherit' : ''}`,
                     },
                     h(
                       'div',
@@ -2365,8 +2700,20 @@ window.__ModuleLoader__.load({
                       h(
                         'strong',
                         { style: { color: 'var(--dsw-alias-label-primary,inherit)' } },
-                        m.kind === 'compact' ? '上下文压缩' : 'Antigravity'
+                        m.kind === 'compact'
+                          ? '上下文压缩'
+                          : m.kind === 'inherit'
+                          ? m.inheritMode === 'branch'
+                            ? '分叉交接摘要'
+                            : '继承 Antigravity 上下文'
+                          : 'Antigravity'
                       ),
+                      m.kind === 'inherit' &&
+                        h(
+                          'span',
+                          { className: 'dc-badge' },
+                          m.inheritMode === 'branch' ? '独立分支 · 下轮自动注入' : '已接管原上下文'
+                        ),
                       m.kind === 'compact' && m.status === 'done' &&
                         h(
                           'span',
@@ -2374,9 +2721,10 @@ window.__ModuleLoader__.load({
                           m.beforeTokens > 0 ? `已压缩 · 原上下文 ${fmtTokens(m.beforeTokens)} tok` : '已压缩'
                         ),
                       m.model && h('span', { className: 'dc-badge' }, m.model),
-                      m.mode && m.kind !== 'compact' && h('span', { className: 'dc-badge' }, m.mode),
+                      m.mode && m.kind !== 'compact' && m.kind !== 'inherit' && h('span', { className: 'dc-badge' }, m.mode),
                       m.contextTokens > 0 &&
                         m.kind !== 'compact' &&
+                        m.kind !== 'inherit' &&
                         h('span', { className: 'dc-badge' }, `${fmtTokens(m.contextTokens)} tok`),
                       m.status === 'streaming' &&
                         h('span', { className: 'dc-badge' }, chat?.currentStep || '生成中...'),
@@ -2420,6 +2768,7 @@ window.__ModuleLoader__.load({
                     m.status !== 'streaming' &&
                       m.text &&
                       m.kind !== 'compact' &&
+                      m.kind !== 'inherit' &&
                       h(
                         'div',
                         { className: 'dc-row', style: { paddingTop: 4 } },
@@ -2535,6 +2884,12 @@ window.__ModuleLoader__.load({
                 'aria-haspopup': 'dialog', 'aria-expanded': settingsOpen, 'aria-controls': settingsId,
                 disabled: !chat, onClick: showSettings,
               }, '对话设置', h('span', { className: 'dc-hero-chevron', 'aria-hidden': true })),
+              h('button', {
+                type: 'button', className: 'dc-composer-tool-btn',
+                disabled: !chat || isStreaming || rewindBusy || !hasRewindableTurn,
+                title: '无痕回退上一轮：撤回上一轮对话并放回输入框，用前文摘要新开干净 Antigravity 会话',
+                onClick: () => handleRewind(),
+              }, rewindBusy ? '回退中…' : '↩ 回退'),
               isStreaming
                 ? h('button', { type: 'button', className: 'dc-btn dc-composer-send danger', onClick: handleAbort }, '停止')
                 : h('button', {

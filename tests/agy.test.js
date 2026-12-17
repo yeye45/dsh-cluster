@@ -1265,3 +1265,473 @@ test('supervisor mode compacts in place and preserves the workflow across manual
   assert.equal(afterStop.chat.conversationId, done1.conversationId);
   assert.equal(afterStop.chat.compactCount, 2);
 });
+
+test('forked DSH sessions detect source AGY (parentSession and isSeeded fingerprint), support adopt/branch/dismiss, and align sync cursor', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-agy-fork-'));
+  const effects = [];
+  t.after(() => {
+    for (const d of effects.reverse()) d?.();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const routes = new Map();
+  const agents = new Map();
+  const sharedCwd = process.cwd();
+  const baseMsgs = [
+    { role: 'user', content: [{ type: 'text', text: '训练触手识别 YOLO 模型并筛查坏图' }] },
+    { role: 'assistant', content: [{ type: 'text', text: '收到，已开始筛查 train7。' }] },
+    { role: 'user', content: [{ type: 'text', text: '注意不要改动原图目录' }] },
+  ];
+  const srcMsgs = [
+    ...baseMsgs,
+    { role: 'assistant', content: [{ type: 'text', text: '已完成第 4 条：清洗 180 张样本。' }] },
+    { role: 'user', content: [{ type: 'text', text: '继续跑验证集' }] },
+  ];
+  const forkAdoptMsgs = [...baseMsgs]; // forked earlier at msg #3 (before src's #4 and #5!)
+  const forkBranchMsgs = [...baseMsgs];
+  const siblingFreshMsgs = [{ role: 'user', content: [{ type: 'text', text: '全新不相关任务' }] }];
+
+  const makeAgent = (id, header, messages) => {
+    const ag = {
+      id,
+      status: 'idle',
+      session: { id, header, deriveMessages: () => messages },
+    };
+    agents.set(id, ag);
+    return ag;
+  };
+
+  makeAgent('session-src-111111', { cwd: sharedCwd, isSeeded: false, delegationDepth: 0 }, srcMsgs);
+  // DSH 0.2.2-rc.5 fork: isSeeded=true, NO parentSession!
+  makeAgent('session-fork-adopt-222222', { cwd: sharedCwd, isSeeded: true, delegationDepth: 0 }, forkAdoptMsgs);
+  // Explicit parentSession fork (older DSH style)
+  makeAgent(
+    'session-fork-branch-333333',
+    { cwd: sharedCwd, isSeeded: true, parentSession: 'session-src-111111', delegationDepth: 0 },
+    forkBranchMsgs
+  );
+  // Non-forked fresh session in the same workspace (should see manual inheritCandidates, NOT auto forkContext)
+  makeAgent('session-fresh-444444', { cwd: sharedCwd, isSeeded: false, delegationDepth: 0 }, siblingFreshMsgs);
+
+  const stdinPrompts = [];
+  let spawnCount = 0;
+  const fakeSpawn = () => {
+    spawnCount += 1;
+    const convId = `agy-fork-conv-${spawnCount}`;
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.killed = false;
+    child.kill = () => {
+      if (!child.killed) {
+        child.killed = true;
+        process.nextTick(() => child.emit('close', 0));
+      }
+    };
+    child.stdin = {
+      end() {},
+      write(raw) {
+        const parsed = JSON.parse(String(raw).trim());
+        stdinPrompts.push({ convId, content: parsed?.message?.content || '' });
+        process.nextTick(() => {
+          child.stdout.emit('data', `${JSON.stringify({ event: 'init', conversation_id: convId })}\n`);
+          const text = `AGY(${convId}) 收到，已继续监工。`;
+          child.stdout.emit(
+            'data',
+            `${JSON.stringify({
+              event: 'step_update',
+              step_update: { conversation_id: convId, step_type: 'planner_response', text_delta: text, usage: { input_tokens: 12000, cache_read_tokens: 3000 } },
+            })}\n`
+          );
+          child.stdout.emit(
+            'data',
+            `${JSON.stringify({
+              event: 'result',
+              result: {
+                conversation_id: convId,
+                response: text,
+                status: 'SUCCESS',
+                num_turns: 1,
+                usage: { input_tokens: 12000, cache_read_tokens: 3000 },
+              },
+            })}\n`
+          );
+        });
+      },
+    };
+    return child;
+  };
+
+  const runner = new AgyHarnessRunner({ binaryPath: 'fake-agy', spawnFn: fakeSpawn });
+  runner.catalog = {
+    available: true,
+    checkedAt: new Date().toISOString(),
+    version: '1.5.27',
+    binaryPath: 'fake-agy',
+    models: [{ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', reasoningEfforts: ['high'] }],
+    error: null,
+  };
+
+  const ctx = {
+    effect: (fn) => {
+      const cleanup = fn();
+      if (typeof cleanup === 'function') effects.push(cleanup);
+      return cleanup;
+    },
+    on: () => () => {},
+    get: (name) => (name === 'sessions' ? { get: (id) => agents.get(id)?.session } : null),
+    agents: { get: (id) => agents.get(id), list: () => [...agents.values()] },
+    tools: { register: () => () => {}, guard: () => () => {}, view: () => ({ restrictableNames: [] }) },
+    commands: { register: () => () => {} },
+    systemPrompt: { section: () => () => {} },
+    subagents: {},
+    webServer: {
+      register: (route) => {
+        routes.set(route.path, route);
+        return () => routes.delete(route.path);
+      },
+    },
+  };
+
+  apply(ctx, { homeDir: home, agyRunner: runner, skipAgyProbe: true });
+
+  const callJsonApi = async (body) => {
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), {
+      method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    let payload = '';
+    await routes.get('/api/dsh-cluster').handler(req, {
+      writeHead() {},
+      end(chunk) {
+        payload = String(chunk || '');
+      },
+    });
+    return JSON.parse(payload);
+  };
+
+  const callStreamApi = (body) => {
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), {
+      method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    const events = [];
+    return new Promise((resolve) => {
+      routes.get('/api/dsh-cluster/agy-chat').handler(req, {
+        headersSent: false,
+        writeHead() {
+          this.headersSent = true;
+        },
+        write(chunk) {
+          for (const line of String(chunk).split('\n')) {
+            if (line.trim()) events.push(JSON.parse(line));
+          }
+        },
+        end() {
+          resolve(events);
+        },
+      });
+    });
+  };
+
+  // 1. Establish AGY conversation on source session (syncs all 5 srcMsgs)
+  const evSrc = await callStreamApi({ op: 'send', sessionId: 'session-src-111111', text: '盯紧 train7 筛图标准' });
+  const srcDone = evSrc.find((e) => e.type === 'done');
+  assert.equal(srcDone.conversationId, 'agy-fork-conv-1');
+  assert.equal(srcDone.syncedMessageCount, 5);
+
+  // 2. DSH 0.2.2-rc.5 fork (isSeeded=true, NO parentSession) detects source via fingerprint!
+  const stForkAdopt = await callJsonApi({ op: 'agyChatState', sessionId: 'session-fork-adopt-222222' });
+  assert.equal(stForkAdopt.chat.forkContext?.sourceSessionId, 'session-src-111111');
+  assert.equal(stForkAdopt.chat.forkContext?.matchReason, 'fingerprint');
+  assert.equal(stForkAdopt.chat.inheritCandidates.length, 1);
+
+  // 3. Explicit parentSession fork detects source via 'parent'
+  const stForkBranch = await callJsonApi({ op: 'agyChatState', sessionId: 'session-fork-branch-333333' });
+  assert.equal(stForkBranch.chat.forkContext?.sourceSessionId, 'session-src-111111');
+  assert.equal(stForkBranch.chat.forkContext?.matchReason, 'parent');
+
+  // 4. Fresh non-fork session in same workspace does NOT trigger auto forkContext, but sees manual inheritCandidates
+  const stFresh = await callJsonApi({ op: 'agyChatState', sessionId: 'session-fresh-444444' });
+  assert.equal(stFresh.chat.forkContext, null);
+  assert.equal(stFresh.chat.inheritCandidates.length, 1);
+  assert.equal(stFresh.chat.inheritCandidates[0].sessionId, 'session-src-111111');
+
+  // 5. Branch mode keeps source untouched and seeds independent handover on fork-branch
+  const branchRes = await callJsonApi({
+    op: 'agyChatInherit',
+    sessionId: 'session-fork-branch-333333',
+    fromSessionId: 'session-src-111111',
+    mode: 'branch',
+  });
+  assert.equal(branchRes.ok, true);
+  assert.equal(branchRes.mode, 'branch');
+  assert.equal(branchRes.chat.conversationId, '');
+  assert.equal(branchRes.chat.inheritedFrom, 'session-src-111111');
+  assert.equal(branchRes.chat.hasPendingHandover, true);
+  assert.equal(branchRes.chat.syncedMessageCount, 3, 'syncedMessageCount must clamp to fork length (3 < 5)');
+  assert.equal(branchRes.chat.messages.length, 1);
+  assert.equal(branchRes.chat.messages[0].kind, 'inherit');
+  assert.equal(branchRes.chat.messages[0].inheritMode, 'branch');
+
+  // Source must STILL have its original conversationId untouched after branch!
+  const stSrcAfterBranch = await callJsonApi({ op: 'agyChatState', sessionId: 'session-src-111111' });
+  assert.equal(stSrcAfterBranch.chat.conversationId, 'agy-fork-conv-1');
+  assert.equal(stSrcAfterBranch.chat.transferredTo, '');
+
+  // First turn on branched fork injects handover and spawns a brand new conversationId
+  forkBranchMsgs.push({ role: 'user', content: [{ type: 'text', text: '新分支第4条消息' }] });
+  const evBranch = await callStreamApi({
+    op: 'send',
+    sessionId: 'session-fork-branch-333333',
+    text: '按新分支方案跑一下',
+  });
+  const branchDone = evBranch.find((e) => e.type === 'done');
+  assert.equal(branchDone.conversationId, 'agy-fork-conv-2');
+  assert.match(stdinPrompts.at(-1).content, /监工上下文交接单/);
+  assert.match(stdinPrompts.at(-1).content, /新分支第4条消息/);
+  assert.doesNotMatch(stdinPrompts.at(-1).content, /注意不要改动原图目录/, 'already-synced prefix before fork must not be re-dumped');
+
+  // 6. Adopt mode takes over source conversationId, clamps sync cursor to 3, and unbinds source to prevent cross-talk
+  const adoptRes = await callJsonApi({
+    op: 'agyChatInherit',
+    sessionId: 'session-fork-adopt-222222',
+    fromSessionId: 'session-src-111111',
+    mode: 'adopt',
+  });
+  assert.equal(adoptRes.ok, true);
+  assert.equal(adoptRes.mode, 'adopt');
+  assert.equal(adoptRes.chat.conversationId, 'agy-fork-conv-1');
+  assert.equal(adoptRes.chat.inheritedFrom, 'session-src-111111');
+  assert.equal(adoptRes.chat.syncedMessageCount, 3, 'adopt must clamp syncedMessageCount to fork message count (3)');
+  assert.ok(adoptRes.chat.messages.some((m) => m.kind === 'inherit' && m.inheritMode === 'adopt'));
+
+  const stSrcAfterAdopt = await callJsonApi({ op: 'agyChatState', sessionId: 'session-src-111111' });
+  assert.equal(stSrcAfterAdopt.chat.conversationId, '');
+  assert.equal(stSrcAfterAdopt.chat.transferredTo, 'session-fork-adopt-222222');
+  assert.ok(stSrcAfterAdopt.chat.messages.length >= 2, 'source keeps readable chat history after transfer');
+
+  // 7. Dismissing fork banner suppresses auto forkContext while preserving manual candidates
+  makeAgent('session-fork-dismiss-555555', { cwd: sharedCwd, isSeeded: true, delegationDepth: 0 }, [...baseMsgs]);
+  const beforeDismiss = await callJsonApi({ op: 'agyChatState', sessionId: 'session-fork-dismiss-555555' });
+  assert.ok(beforeDismiss.chat.forkContext, 'dismiss candidate should detect forkContext initially');
+  const dismissed = await callJsonApi({ op: 'agyChatDismissFork', sessionId: 'session-fork-dismiss-555555' });
+  assert.equal(dismissed.chat.forkOfferDismissed, true);
+  assert.equal(dismissed.chat.forkContext, null);
+  assert.ok(dismissed.chat.inheritCandidates.length >= 1, 'manual picker remains available after dismissing banner');
+});
+
+test('Antigravity traceless rewind removes turns, restores draft, rolls back DSH sync cursor, and rebuilds a clean conversation', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-agy-rewind-'));
+  const effects = [];
+  t.after(() => {
+    for (const d of effects.reverse()) d?.();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const routes = new Map();
+  const dshHistory = [
+    { role: 'user', content: [{ type: 'text', text: 'DSH 初始需求：清理数据集' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'DSH 已扫描 100 张图片。' }] },
+  ];
+  const mainAgent = {
+    id: 'session-rewind-1',
+    status: 'idle',
+    session: {
+      id: 'session-rewind-1',
+      header: { cwd: process.cwd(), isSeeded: false, delegationDepth: 0 },
+      deriveMessages: () => dshHistory,
+    },
+  };
+
+  const stdinPrompts = [];
+  let spawnCount = 0;
+  let killedCount = 0;
+  const fakeSpawn = () => {
+    spawnCount += 1;
+    const convId = `agy-rewind-conv-${spawnCount}`;
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.killed = false;
+    child.kill = () => {
+      if (!child.killed) {
+        child.killed = true;
+        killedCount += 1;
+        process.nextTick(() => child.emit('close', 0));
+      }
+    };
+    child.stdin = {
+      end() {},
+      write(raw) {
+        const parsed = JSON.parse(String(raw).trim());
+        const content = parsed?.message?.content || '';
+        stdinPrompts.push({ convId, content });
+        process.nextTick(() => {
+          child.stdout.emit('data', `${JSON.stringify({ event: 'init', conversation_id: convId })}\n`);
+          const reply = content.includes('错误路线')
+            ? '糟糕建议_SHOULD_BE_ERASED'
+            : `回复(${convId}#${stdinPrompts.length})`;
+          child.stdout.emit(
+            'data',
+            `${JSON.stringify({
+              event: 'step_update',
+              step_update: {
+                conversation_id: convId,
+                step_type: 'planner_response',
+                text_delta: reply,
+                usage: { input_tokens: 9000, cache_read_tokens: 1000 },
+              },
+            })}\n`
+          );
+          child.stdout.emit(
+            'data',
+            `${JSON.stringify({
+              event: 'result',
+              result: {
+                conversation_id: convId,
+                response: reply,
+                status: 'SUCCESS',
+                num_turns: stdinPrompts.length,
+                usage: { input_tokens: 9000, cache_read_tokens: 1000 },
+              },
+            })}\n`
+          );
+        });
+      },
+    };
+    return child;
+  };
+
+  const runner = new AgyHarnessRunner({ binaryPath: 'fake-agy', spawnFn: fakeSpawn });
+  runner.catalog = {
+    available: true,
+    checkedAt: new Date().toISOString(),
+    version: '1.5.27',
+    binaryPath: 'fake-agy',
+    models: [],
+    error: null,
+  };
+
+  const ctx = {
+    effect: (fn) => {
+      const cleanup = fn();
+      if (typeof cleanup === 'function') effects.push(cleanup);
+      return cleanup;
+    },
+    on: () => () => {},
+    get: (name) => (name === 'sessions' ? { get: (id) => (id === mainAgent.id ? mainAgent.session : null) } : null),
+    agents: { get: (id) => (id === mainAgent.id ? mainAgent : null), list: () => [mainAgent] },
+    tools: { register: () => () => {}, guard: () => () => {}, view: () => ({ restrictableNames: [] }) },
+    commands: { register: () => () => {} },
+    systemPrompt: { section: () => () => {} },
+    subagents: {},
+    webServer: {
+      register: (route) => {
+        routes.set(route.path, route);
+        return () => routes.delete(route.path);
+      },
+    },
+  };
+
+  apply(ctx, { homeDir: home, agyRunner: runner, skipAgyProbe: true });
+
+  const callJsonApi = async (body) => {
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), {
+      method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    let payload = '';
+    await routes.get('/api/dsh-cluster').handler(req, {
+      writeHead() {},
+      end(chunk) {
+        payload = String(chunk || '');
+      },
+    });
+    return JSON.parse(payload);
+  };
+
+  const callStreamApi = (body) => {
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), {
+      method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    const events = [];
+    return new Promise((resolve) => {
+      routes.get('/api/dsh-cluster/agy-chat').handler(req, {
+        headersSent: false,
+        writeHead() {
+          this.headersSent = true;
+        },
+        write(chunk) {
+          for (const line of String(chunk).split('\n')) {
+            if (line.trim()) events.push(JSON.parse(line));
+          }
+        },
+        end() {
+          resolve(events);
+        },
+      });
+    });
+  };
+
+  // Turn 1 (syncs 2 DSH messages)
+  const ev1 = await callStreamApi({ op: 'send', sessionId: mainAgent.id, text: '第一轮：确定保留原图规则' });
+  const done1 = ev1.find((e) => e.type === 'done');
+  assert.equal(done1.conversationId, 'agy-rewind-conv-1');
+  assert.equal(done1.syncedMessageCount, 2);
+
+  // Turn 2 (DSH adds 1 msg -> syncs 3)
+  dshHistory.push({ role: 'assistant', content: [{ type: 'text', text: 'DSH 第3条：备份目录已创建。' }] });
+  const ev2 = await callStreamApi({ op: 'send', sessionId: mainAgent.id, text: '第二轮：确认备份无误' });
+  assert.equal(ev2.find((e) => e.type === 'done').syncedMessageCount, 3);
+
+  // Turn 3 (bad turn; DSH adds 2 msgs -> syncs 5)
+  dshHistory.push(
+    { role: 'user', content: [{ type: 'text', text: 'DSH 第4条：测试参数 A' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'DSH 第5条：参数 A 跑完了' }] }
+  );
+  const ev3 = await callStreamApi({ op: 'send', sessionId: mainAgent.id, text: '第三轮：试试错误路线' });
+  assert.equal(ev3.find((e) => e.type === 'done').syncedMessageCount, 5);
+  assert.equal(spawnCount, 1);
+
+  // Rewind 1 turn: erases Turn 3, kills warm child, resets conversationId, rolls syncedMessageCount back to 3
+  const rw1 = await callJsonApi({ op: 'agyChatRewind', sessionId: mainAgent.id, turns: 1 });
+  assert.equal(rw1.ok, true);
+  assert.equal(rw1.removedCount, 2);
+  assert.equal(rw1.restoredDraft, '第三轮：试试错误路线');
+  assert.equal(rw1.wasAutoFeedback, false);
+  assert.equal(rw1.syncedMessageCount, 3);
+  assert.equal(rw1.chat.conversationId, '');
+  assert.equal(rw1.chat.hasPendingHandover, true);
+  assert.equal(rw1.chat.messages.length, 4, 'only Turn 1 + Turn 2 remain');
+  assert.equal(killedCount, 1, 'old warm agy process must be terminated');
+
+  // Next message starts a clean new conversation with pre-rewind handover + re-synced DSH msgs #4-#5 and ZERO trace of Turn 3
+  const ev3Retry = await callStreamApi({ op: 'send', sessionId: mainAgent.id, text: '第三轮重来：走稳妥方案' });
+  const done3Retry = ev3Retry.find((e) => e.type === 'done');
+  assert.equal(spawnCount, 2, 'must spawn a brand-new clean agy process');
+  assert.equal(done3Retry.conversationId, 'agy-rewind-conv-2');
+  const retryPrompt = stdinPrompts.at(-1).content;
+  assert.match(retryPrompt, /无痕回退后的上下文交接单/);
+  assert.match(retryPrompt, /第一轮：确定保留原图规则/);
+  assert.match(retryPrompt, /第二轮：确认备份无误/);
+  assert.match(retryPrompt, /DSH 第4条：测试参数 A/, 'DSH messages after rolled-back cursor must be synced cleanly');
+  assert.doesNotMatch(retryPrompt, /错误路线/, 'rewound user message must not leak into clean session');
+  assert.doesNotMatch(retryPrompt, /糟糕建议_SHOULD_BE_ERASED/, 'rewound assistant reply must not leak into clean session');
+
+  // Rewind all the way back to Turn 1 by toMessageId -> clean slate with 0 messages and no pending handover
+  const firstUserMsgId = rw1.chat.messages[0].id;
+  const rwAll = await callJsonApi({ op: 'agyChatRewind', sessionId: mainAgent.id, toMessageId: firstUserMsgId });
+  assert.equal(rwAll.ok, true);
+  assert.equal(rwAll.restoredDraft, '第一轮：确定保留原图规则');
+  assert.equal(rwAll.syncedMessageCount, 0);
+  assert.equal(rwAll.chat.messages.length, 0);
+  assert.equal(rwAll.chat.conversationId, '');
+  assert.equal(rwAll.chat.hasPendingHandover, false);
+
+  // Rewinding again when empty returns an error cleanly
+  const rwEmpty = await callJsonApi({ op: 'agyChatRewind', sessionId: mainAgent.id, turns: 1 });
+  assert.equal(rwEmpty.ok, false);
+  assert.match(rwEmpty.error, /没有可回退/);
+});

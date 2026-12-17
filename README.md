@@ -28,9 +28,12 @@
   - 支持 `Main` 纠偏快车道（`directive`）与右侧栏应急直插纠偏（自动同步通知 `Plan` & `Main`）。
 - **原生 DSH UI**
   - 会话顶栏 `集群: 关` 开关胶囊 + 可拖动/一键靠左靠右停靠的「Agent 集群控制台」（代理树、经验板、Inbox/检查点、角色与模型），与 `dsh-purge`、`dsh-prompt-scope`、`dsh-pocket`、`dsh-context` 等插件零冲突共存。
-- **Antigravity 外援**
-  - 在独立面板里流式对话，按需同步 DSH 上下文，也可以把 Antigravity 配为集群角色的执行引擎。
-  - 支持用官方 CLI 的 `/compact` 在原会话内压缩上下文，以及在 DSH 面板里粘贴 Google 授权码登录。
+- **外部 MCP 桥接（推荐：从官方 Antigravity / Codex 反向指挥 DSH）**
+  - `dsh-cluster` 在 DSH 进程内启动仅限 `127.0.0.1` 的私有随机 Token 桥接（`$DSH_HOME/cluster/bridge.json`），配套零依赖标准 stdio MCP Server（`bin/dsh-mcp.js`）和零轮询反应式唤醒脚本（`bin/dsh-watch.js`）；
+  - 仅对明确绑定的 DSH 会话生效（支持在 DSH「集群」页一键绑定或复制口令），支持增量精简读取、派发普通会话/集群 Plan、长耗时后台自动唤醒验收，彻底避免外部调用无头 `agy` CLI。
+- **Antigravity 外援（可选，DSH 内置）**
+  - 在独立面板里流式对话，按需同步 DSH 上下文，支持分叉继承、无痕回退、原生 `/compact` 压缩，也可以把 Antigravity 配为集群角色的执行引擎。
+  - 若使用推荐的外部 MCP 方向，可在 `cordis.patch.yml` 中设置 `skipAgyProbe: true` 与 `disableAgyTools: true` 关闭 DSH 主动调用 `agy`。
 
 ## 安装
 
@@ -57,6 +60,26 @@ dsh plugin --profile desktop add https://github.com/yeye45/dsh-cluster/archive/r
 - 或在聊天框使用零 token 斜杠命令：
   - `/cluster on [async-standard|async-strict-review|unified-direct|redteam-async]`
   - `/cluster off` / `/cluster drain` / `/cluster status` / `/cluster reset-plan`
+
+### 从官方 Antigravity 通过 MCP 指挥 DSH（推荐）
+
+在 `~/.gemini/config/mcp_config.json` 中注册本地 stdio MCP Server：
+
+```json
+{
+  "mcpServers": {
+    "dsh-mcp": {
+      "command": "node",
+      "args": ["C:/Users/eryis/multi_agent/bin/dsh-mcp.js"]
+    }
+  }
+}
+```
+
+可选将 [skills/dsh-supervisor/SKILL.md](skills/dsh-supervisor/SKILL.md) 放入 `~/.gemini/config/skills/dsh-supervisor/SKILL.md`：
+1. 在 DSH 目标会话的 **「集群」** 页点击 **「设为本工作区 MCP 绑定目标」**（或点 **「复制绑定口令」** 贴到 Antigravity 对话）；
+2. 在官方 Antigravity 中正常讨论、定案，由 Antigravity 通过 `dsh_send` / `dsh_read_session` / `dsh_wait` 操控 DSH；
+3. 需要长耗时监工或自动感知 DSH 新回复时，Antigravity 会仅针对已绑定会话后台拉起 `bin/dsh-watch.js`，DSH 跑完瞬间自动唤醒同一对话。
 
 ### Antigravity 登录
 

@@ -61,15 +61,37 @@ function createHarness(sessionMetas = {}) {
   };
 }
 
-test('parses local DSH cordis.patch.yml providers, models, and reasoningEfforts', () => {
-  const localPatch = 'C:\\Users\\eryis\\.dsh\\profiles\\desktop\\cordis.patch.yml';
-  if (!existsSync(localPatch)) return;
-  const parsed = parseCordisPatchModels(readFileSync(localPatch, 'utf8'));
+test('parses DSH cordis.patch.yml providers, models, and reasoningEfforts', () => {
+  const samplePatch = `
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      workbuddy:
+        displayName: leaves
+        models:
+          - id: deepseek-v4.1-flash
+            name: Deepseek-V4.1-Flash
+            contextWindow: 1000000
+            reasoningEfforts:
+              off: {}
+              minimal: {}
+              low: {}
+              medium: {}
+              high: {}
+              max: {}
+          - id: cn:glm-5.3
+            name: GLM-5.3
+            contextWindow: 1000000
+`;
+  const parsed = parseCordisPatchModels(samplePatch);
   const wb = parsed.find((p) => p.id === 'workbuddy');
   assert.ok(wb, 'workbuddy provider should be discovered');
-  const ds = wb.models.find((m) => m.id === 'cn:deepseek-v4.1-flash');
-  assert.ok(ds, 'cn:deepseek-v4.1-flash should be discovered');
+  const ds = wb.models.find((m) => m.id === 'deepseek-v4.1-flash');
+  assert.ok(ds, 'deepseek-v4.1-flash should be discovered');
   assert.deepEqual(ds.reasoningEfforts, ['off', 'minimal', 'low', 'medium', 'high', 'max']);
+  const glm = wb.models.find((m) => m.id === 'cn:glm-5.3');
+  assert.ok(glm, 'cn:glm-5.3 should be discovered');
 });
 
 test('model policies (pinned / pool) and reasoningEffort range (clamp / reject / capability check)', () => {
