@@ -10,6 +10,7 @@ import { Readable } from 'node:stream';
 import { setImmediate } from 'node:timers/promises';
 import { apply } from '../lib/index.js';
 import { callBridgeRpc, resolveBridgeFilePath } from '../lib/mcp-client.js';
+import { handleJsonRpcMessage } from '../bin/dsh-mcp.js';
 
 const ROOT_DIR = fileURLToPath(new URL('..', import.meta.url));
 const MCP_BIN = join(ROOT_DIR, 'bin', 'dsh-mcp.js');
@@ -61,6 +62,7 @@ function createHostFixture(home) {
       id,
       status,
       cwd,
+      messages: msgs,
       session: {
         id,
         title,
@@ -135,6 +137,7 @@ function createHostFixture(home) {
   return {
     plugin,
     addAgent,
+    emitEvent,
     followups,
     dispose() {
       for (const d of effects.reverse()) d?.();
@@ -581,4 +584,153 @@ test('2-in-1 Supervisor Hub supports built-in DSH model supervisor (plan read-on
   assert.equal(rw.ok, true);
   assert.equal(rw.supervisor.childSessionId, '');
   assert.equal(rw.supervisor.messages.length, 2, 'rewound back to after Turn 1');
+});
+
+test('dsh-watch, dsh_wait, and dsh_read_session recover cleanly when DSH triggers internal context compaction (message count drops)', { timeout: 15000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-mcp-compact-'));
+  const ws = 'C:\\work\\compact-proj';
+  const host = createHostFixture(home);
+  t.after(() => {
+    host.dispose();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  await host.plugin.mcpBridge.start();
+
+  // Seed a long session (30 messages, simulating 1358 -> compacted down to 4)
+  const initialHistory = [];
+  for (let i = 0; i < 15; i += 1) {
+    initialHistory.push(
+      { id: `u-${i}`, role: 'user', content: [{ type: 'text', text: `历史问题 #${i}` }] },
+      { id: `a-${i}`, role: 'assistant', content: [{ type: 'text', text: `历史回答 #${i}` }] }
+    );
+  }
+  const sess = host.addAgent({
+    id: 'session-compact-01',
+    title: '长会话压缩测试',
+    cwd: ws,
+    messages: initialHistory,
+  });
+
+  // Bind session
+  await handleJsonRpcMessage(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'dsh_bind', arguments: { sessionId: 'session-compact-01', cwd: ws } } },
+    { homeDir: home }
+  );
+
+  // Send instruction at messageCount = 30
+  const sendResp = await handleJsonRpcMessage(
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'dsh_send', arguments: { cwd: ws, text: '执行阶段 1 训练并汇报结果' } } },
+    { homeDir: home }
+  );
+  assert.equal(sendResp.result.isError, false);
+  assert.match(sendResp.result.content[0].text, /baselineCount=30/);
+
+  // Case 1: While dsh-watch.js --after 30 is waiting, DSH compacts 31 msgs down to 4 msgs (even summarizing away the old anchor) and completes Stage 1!
+  const watchOut1 = await new Promise((resolve, reject) => {
+    const w = spawn(
+      process.execPath,
+      [WATCH_BIN, '--home', home, '--session', 'session-compact-01', '--after', '30', '--timeout', '8'],
+      { stdio: ['ignore', 'pipe', 'pipe'] }
+    );
+    let out = '';
+    let err = '';
+    w.stdout.on('data', (c) => { out += c.toString('utf8'); });
+    w.stderr.on('data', (c) => { err += c.toString('utf8'); });
+    setTimeout(() => {
+      // Simulate DSH internal compaction: replace entire message array with a much shorter compacted history + final Stage 1 reply
+      sess.messages.splice(
+        0,
+        sess.messages.length,
+        { id: 'cmp-sum-1', role: 'user', content: [{ type: 'text', text: '[历史压缩摘要] 此前完成数据准备。' }] },
+        { id: 'cmp-a-1', role: 'assistant', content: [{ type: 'text', text: '了解，继续执行阶段 1。' }] },
+        { id: 'cmp-u-2', role: 'user', content: [{ type: 'text', text: '继续完成阶段 1 并输出报告' }] },
+        { id: 'cmp-a-2', role: 'assistant', content: [{ type: 'text', text: '阶段 1 已全部完成：loss=0.12, mAP=0.94。' }] }
+      );
+      sess.status = 'idle';
+      host.emitEvent('agent/status', { agent: sess, status: 'idle' });
+    }, 150);
+    w.on('close', (code) => {
+      if (code !== 0) reject(new Error(`dsh-watch exited ${code}: ${err}`));
+      else resolve(out);
+    });
+  });
+
+  assert.match(watchOut1, /\[DSH WATCH WAKEUP\]/);
+  assert.match(watchOut1, /COMPACTED=true/);
+  assert.match(watchOut1, /REQUESTED_AFTER=30/);
+  assert.match(watchOut1, /NEXT_INDEX=4/);
+  assert.match(watchOut1, /阶段 1 已全部完成：loss=0\.12, mAP=0\.94/);
+
+  // Case 2: Compaction ALREADY happened BEFORE dsh_wait / dsh-watch starts with stale afterIndex=1358 -> fast path wakes up immediately instead of hanging!
+  const staleWaitResp = await handleJsonRpcMessage(
+    {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'dsh_wait', arguments: { sessionId: 'session-compact-01', afterIndex: 1358, timeoutSec: 3 } },
+    },
+    { homeDir: home }
+  );
+  assert.equal(staleWaitResp.result.isError, false);
+  const staleWaitText = staleWaitResp.result.content[0].text;
+  assert.match(staleWaitText, /已触发内部压缩/);
+  assert.match(staleWaitText, /nextIndex=4/);
+  assert.match(staleWaitText, /阶段 1 已全部完成/);
+
+  // Case 3: dsh_read_session with stale afterIndex=1358 recovers tail instead of returning empty!
+  const staleReadResp = await handleJsonRpcMessage(
+    {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'dsh_read_session', arguments: { sessionId: 'session-compact-01', afterIndex: 1358 } },
+    },
+    { homeDir: home }
+  );
+  assert.equal(staleReadResp.result.isError, false);
+  const staleReadText = staleReadResp.result.content[0].text;
+  assert.match(staleReadText, /已触发内部压缩/);
+  assert.match(staleReadText, /nextIndex=4/);
+  assert.match(staleReadText, /阶段 1 已全部完成/);
+
+  // Case 4: Exact relocation when dispatch message survives compaction (e.g., 10 msgs -> compacted to 3 msgs keeping dispatch msg)
+  for (let i = 0; i < 6; i += 1) {
+    sess.messages.push({ id: `pad-${i}`, role: 'assistant', content: [{ type: 'text', text: `pad ${i}` }] });
+  }
+  const sendResp2 = await handleJsonRpcMessage(
+    { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'dsh_send', arguments: { sessionId: 'session-compact-01', text: '阶段 2 指令' } } },
+    { homeDir: home }
+  );
+  assert.match(sendResp2.result.content[0].text, /baselineCount=10/);
+  const injectedMsg = host.followups.at(-1).msg;
+
+  const waitPromise = handleJsonRpcMessage(
+    {
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'dsh_wait', arguments: { sessionId: 'session-compact-01', afterIndex: 10, timeoutSec: 5 } },
+    },
+    { homeDir: home }
+  );
+
+  setTimeout(() => {
+    // Compact older history but preserve the injected dispatch message + new reply
+    sess.messages.splice(
+      0,
+      sess.messages.length,
+      { id: 'cmp-sum-2', role: 'user', content: [{ type: 'text', text: '[摘要] 阶段 1 完成' }] },
+      injectedMsg,
+      { id: 'stage2-reply', role: 'assistant', content: [{ type: 'text', text: '阶段 2 精准重定位回复。' }] }
+    );
+    sess.status = 'idle';
+    host.emitEvent('agent/status', { agent: sess, status: 'idle' });
+  }, 120);
+
+  const waitResp2 = await waitPromise;
+  assert.equal(waitResp2.result.isError, false);
+  assert.match(waitResp2.result.content[0].text, /阶段 2 精准重定位回复/);
+  assert.match(waitResp2.result.content[0].text, /nextIndex=3/);
+  assert.doesNotMatch(waitResp2.result.content[0].text, /\[摘要\] 阶段 1 完成/, 'relocated cursor must not leak pre-dispatch summary');
 });

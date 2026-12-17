@@ -91,9 +91,17 @@ async function main() {
     `STATUS=${result.status}`,
     `REASON=${result.reason}`,
     `TIMED_OUT=${result.timedOut ? 'true' : 'false'}`,
+    `COMPACTED=${result.compacted ? 'true' : 'false'}`,
+    ...(Number.isFinite(result.requestedAfterIndex) ? [`REQUESTED_AFTER=${result.requestedAfterIndex}`] : []),
     `BASELINE_INDEX=${result.baselineIndex}`,
     `NEXT_INDEX=${result.nextIndex}`,
   ];
+  if (result.compacted) {
+    lines.push(
+      '',
+      `[提示] DSH 会话已触发内部上下文压缩（原游标 ${result.requestedAfterIndex ?? result.baselineIndex} -> 当前总消息 ${result.nextIndex}），已自动重置游标并读取压缩后的最新输出；后续请改用 --after ${result.nextIndex}。`
+    );
+  }
   if (result.notice) {
     lines.push('', `[集群 Plan 通知 · ${result.notice.kind}]`, result.notice.text);
   }

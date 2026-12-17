@@ -320,8 +320,13 @@ function formatToolResult(toolName, data) {
 
   if (toolName === 'dsh_read_session') {
     const header = [
-      `[DSH 会话 ${data.sessionId} | ${data.title} | status=${data.status} | 消息 ${data.startIndex}..${data.nextIndex}/${data.totalCount} | nextIndex=${data.nextIndex} | 模式=${data.mode}]`,
+      `[DSH 会话 ${data.sessionId} | ${data.title} | status=${data.status} | 消息 ${data.startIndex}..${data.nextIndex}/${data.totalCount} | nextIndex=${data.nextIndex} | 模式=${data.mode}${data.compacted ? ' | 已触发内部压缩' : ''}]`,
     ];
+    if (data.compacted) {
+      header.push(
+        `[提示] 检测到 DSH 触发内部上下文压缩（原游标 ${data.requestedAfterIndex ?? data.startIndex} > 当前总消息 ${data.totalCount}），已自动回退读取最新片段并将 nextIndex 重置为 ${data.nextIndex}。`
+      );
+    }
     if (data.cluster) {
       header.push(
         `[集群 ${data.cluster.status} | 模板=${data.cluster.templateId} | 活跃Worker=${data.cluster.activeWorkerCount} | 待处理Inbox=${data.cluster.pendingInboxCount}]`
@@ -351,8 +356,13 @@ function formatToolResult(toolName, data) {
       ? `等待超时（${Math.round((data.elapsedMs || 0) / 1000)}s，DSH ${data.stillRunning ? '仍在运行' : data.status}）`
       : `已完成（${data.reason}，耗时 ${Math.round((data.elapsedMs || 0) / 1000)}s）`;
     const parts = [
-      `[DSH ${data.sessionId} · ${stateTag} | baselineIndex=${data.baselineIndex} -> nextIndex=${data.nextIndex}]`,
+      `[DSH ${data.sessionId} · ${stateTag} | baselineIndex=${data.baselineIndex} -> nextIndex=${data.nextIndex}${data.compacted ? ' | 已触发内部压缩' : ''}]`,
     ];
+    if (data.compacted) {
+      parts.push(
+        `[提示] 检测到 DSH 触发内部上下文压缩（原游标 ${data.requestedAfterIndex ?? data.baselineIndex} -> 当前总消息 ${data.nextIndex}），已自动重置游标并返回最新输出。`
+      );
+    }
     if (data.notice) {
       parts.push(`[集群 Plan 通知 · ${data.notice.kind}]\n${data.notice.text}`);
     }
