@@ -861,8 +861,11 @@ window.__ModuleLoader__.load({
         );
 
       const renderRolesTab = () => {
+        const agyDisabled = Boolean(snap?.agyDisabled);
         const rolesObj = roleScope === 'session' && snap?.roles ? snap.roles : snap?.defaultRoles || {};
-        const rolesList = Object.values(rolesObj);
+        const rolesList = Object.values(rolesObj).filter(
+          (r) => !agyDisabled || (r.id !== 'agy' && r.harness !== 'agy')
+        );
         const agyStatus = snap?.agyStatus || null;
         const agySessions = snap?.agySessions || [];
         const dshProviders = catalog.filter((p) => p.id !== 'agy');
@@ -894,38 +897,39 @@ window.__ModuleLoader__.load({
         return h(
           React.Fragment,
           null,
-          h(
-            'div',
-            { className: 'dc-card' },
+          !agyDisabled &&
             h(
               'div',
-              { className: 'dc-row' },
-              h('span', { className: `dc-dot ${agyStatus?.available ? 'on' : 'warn'}` }),
-              h('strong', null, 'Antigravity 外援引擎（agy CLI）'),
+              { className: 'dc-card' },
               h(
-                'span',
-                { className: 'dc-badge' },
-                agyStatus?.available
-                  ? `就绪${agyStatus.version ? ` v${agyStatus.version}` : ''} · ${agyStatus.modelsCount || 0} 模型`
-                  : '未检测到 agy CLI'
+                'div',
+                { className: 'dc-row' },
+                h('span', { className: `dc-dot ${agyStatus?.available ? 'on' : 'warn'}` }),
+                h('strong', null, 'Antigravity 外援引擎（agy CLI）'),
+                h(
+                  'span',
+                  { className: 'dc-badge' },
+                  agyStatus?.available
+                    ? `就绪${agyStatus.version ? ` v${agyStatus.version}` : ''} · ${agyStatus.modelsCount || 0} 模型`
+                    : '未检测到 agy CLI'
+                ),
+                agyStatus?.activeRuns?.length > 0 &&
+                  h('span', { className: 'dc-badge' }, `运行中×${agyStatus.activeRuns.length}`),
+                h('span', { className: 'dc-spacer' }),
+                h(
+                  'button',
+                  { className: 'dc-btn', onClick: () => runAction({ op: 'refreshAgy' }) },
+                  '刷新 Antigravity 模型'
+                )
               ),
-              agyStatus?.activeRuns?.length > 0 &&
-                h('span', { className: 'dc-badge' }, `运行中×${agyStatus.activeRuns.length}`),
-              h('span', { className: 'dc-spacer' }),
               h(
-                'button',
-                { className: 'dc-btn', onClick: () => runAction({ op: 'refreshAgy' }) },
-                '刷新 Antigravity 模型'
+                'div',
+                { className: 'dc-muted' },
+                agyStatus?.available
+                  ? '普通会话可直接调用 agy_ask / agy_status；集群模式下可将任意子代理角色（如 agy / reviewer / worker）的引擎切换为 Antigravity。'
+                  : agyStatus?.lastError || '请先安装官方 agy CLI 并完成一次登录。'
               )
             ),
-            h(
-              'div',
-              { className: 'dc-muted' },
-              agyStatus?.available
-                ? '普通会话可直接调用 agy_ask / agy_status；集群模式下可将任意子代理角色（如 agy / reviewer / worker）的引擎切换为 Antigravity。'
-                : agyStatus?.lastError || '请先安装官方 agy CLI 并完成一次登录。'
-            )
-          ),
           h(
             'div',
             { className: 'dc-row' },
@@ -977,6 +981,7 @@ window.__ModuleLoader__.load({
                   r.blindReview && h('span', { className: 'dc-badge' }, '盲审隔离')
                 ),
                 !isTopLevel &&
+                  !agyDisabled &&
                   h(
                     'div',
                     { className: 'dc-row' },
@@ -1169,21 +1174,22 @@ window.__ModuleLoader__.load({
                 value: newRoleId,
                 onChange: (e) => setNewRoleId(e.target.value),
               }),
-              h(
-                'select',
-                {
-                  className: 'dc-select',
-                  value: newRoleHarness,
-                  onChange: (e) => {
-                    const next = e.target.value === 'agy' ? 'agy' : 'dsh';
-                    setNewRoleHarness(next);
-                    if (next === 'agy') setNewRoleCanSpawn(false);
+              !agyDisabled &&
+                h(
+                  'select',
+                  {
+                    className: 'dc-select',
+                    value: newRoleHarness,
+                    onChange: (e) => {
+                      const next = e.target.value === 'agy' ? 'agy' : 'dsh';
+                      setNewRoleHarness(next);
+                      if (next === 'agy') setNewRoleCanSpawn(false);
+                    },
                   },
-                },
-                h('option', { value: 'dsh' }, 'DSH 原生'),
-                h('option', { value: 'agy' }, 'Antigravity (agy)')
-              ),
-              newRoleHarness === 'agy' &&
+                  h('option', { value: 'dsh' }, 'DSH 原生'),
+                  h('option', { value: 'agy' }, 'Antigravity (agy)')
+                ),
+              !agyDisabled && newRoleHarness === 'agy' &&
                 h(
                   'select',
                   {
@@ -1248,7 +1254,7 @@ window.__ModuleLoader__.load({
               )
             )
           ),
-          agySessions.length > 0 &&
+          !agyDisabled && agySessions.length > 0 &&
             h(
               'div',
               { className: 'dc-card' },
@@ -1389,6 +1395,7 @@ window.__ModuleLoader__.load({
               );
             })(),
           !snap?.isChildSession &&
+            !snap?.agyDisabled &&
             sessionId &&
             (() => {
               const agyCfg = snap?.sessionAgyConfig || {};
@@ -2908,13 +2915,29 @@ window.__ModuleLoader__.load({
       const slots = ctx?.get?.('slots') || ctx?.slots;
       if (!slots) return;
       ensureStyle();
-      // Native streaming Antigravity chat tab right beside 对话 / 轨迹 / 上下文 / 集群
-      slots.inject('conversation.view', () =>
-        slots.register(
-          { name: 'conversation.view', id: 'dsh-cluster-agy', order: 34, label: () => 'Antigravity' },
-          (props) => h(AgyChatTabPage, props)
-        )
-      );
+      // Native streaming Antigravity chat tab (hidden when DSH-side AGY is disabled in favor of external dsh-mcp)
+      slots.inject('conversation.view', () => {
+        let disposed = false;
+        let disposeTab = null;
+        callApi({ op: 'armStatus' })
+          .then((data) => {
+            if (disposed || data?.agyDisabled) return;
+            disposeTab = slots.register(
+              { name: 'conversation.view', id: 'dsh-cluster-agy', order: 34, label: () => 'Antigravity' },
+              (props) => h(AgyChatTabPage, props)
+            );
+          })
+          .catch(() => {});
+        return () => {
+          disposed = true;
+          try {
+            disposeTab?.();
+          } catch {
+            // ignore
+          }
+          disposeTab = null;
+        };
+      });
       // Native conversation view tab (same exact slot as dsh-context's 上下文 / 编队 tabs!)
       slots.inject('conversation.view', () =>
         slots.register(
