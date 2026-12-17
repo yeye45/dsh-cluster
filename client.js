@@ -16,8 +16,10 @@ window.__ModuleLoader__.load({
     const inject = ['slots'];
     const API = '/api/dsh-cluster';
     const AGY_STREAM_API = '/api/dsh-cluster/agy-chat';
+    const SUPERVISOR_STREAM_API = '/api/dsh-cluster/supervisor-chat';
     const AGY_LOGIN_API = '/api/dsh-cluster/agy-login';
     const agyChatCache = window[Symbol.for('dsh-cluster.agyChatCache')] ??= new Map();
+    const supervisorCache = window[Symbol.for('dsh-cluster.supervisorCache')] ??= new Map();
     const EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'max'];
     const HERO_TEMPLATE_LABELS = new Map([
       ['async-standard', '异步标准'],
@@ -157,6 +159,19 @@ window.__ModuleLoader__.load({
 .dc-transfer-banner{border:1px solid rgba(245,158,11,.42);background:rgba(245,158,11,.07);
   border-radius:10px;padding:10px 14px;font-size:12.5px;color:var(--dsw-alias-label-primary,#18181b)}
 .dc-inherit-manual{border-top:1px dashed var(--dsw-alias-border-l1,rgba(128,128,128,.25));padding-top:10px;display:flex;flex-direction:column;gap:8px}
+.dc-mode-switch{display:inline-flex;align-items:center;padding:2px;border-radius:10px;
+  border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.25));
+  background:var(--dsw-alias-bg-layer-2,rgba(128,128,128,.07));gap:2px}
+.dc-mode-btn{border:none;background:transparent;color:var(--dsw-alias-label-secondary,#71717a);
+  font:inherit;font-size:12px;padding:4px 10px;border-radius:8px;cursor:pointer;white-space:nowrap}
+.dc-mode-btn:hover{color:var(--dsw-alias-label-primary,#18181b)}
+.dc-mode-btn.on{background:var(--dsw-alias-bg-layer-0,#fff);color:var(--dsw-alias-brand-primary,#2563eb);
+  font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.dc-mcp-feed{display:flex;flex-direction:column;gap:8px}
+.dc-mcp-item{padding:10px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.2));
+  background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.03));display:flex;flex-direction:column;gap:4px}
+.dc-mcp-item-detail{font-size:12px;color:var(--dsw-alias-label-secondary,#52525b);white-space:pre-wrap;word-break:break-word;
+  max-height:140px;overflow:auto}
 .dc-badge.warn{border-color:rgba(245,158,11,.55);background:rgba(245,158,11,.12);color:#b45309}
 .dc-msg-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;
   color:var(--dsw-alias-label-secondary,#71717a)}
@@ -254,12 +269,12 @@ window.__ModuleLoader__.load({
       return data;
     }
 
-    async function streamAgyChat(payload, onEvent, signal) {
+    async function streamNdjson(url, payload, onEvent, signal) {
       const connection = new AbortController();
-      const timer = setTimeout(() => connection.abort(new DOMException('连接 Antigravity 超时', 'TimeoutError')), 8000);
+      const timer = setTimeout(() => connection.abort(new DOMException('连接服务超时', 'TimeoutError')), 10000);
       let res;
       try {
-        res = await fetch(AGY_STREAM_API, {
+        res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -304,6 +319,14 @@ window.__ModuleLoader__.load({
           // ignore
         }
       }
+    }
+
+    function streamAgyChat(payload, onEvent, signal) {
+      return streamNdjson(AGY_STREAM_API, payload, onEvent, signal);
+    }
+
+    function streamSupervisorChat(payload, onEvent, signal) {
+      return streamNdjson(SUPERVISOR_STREAM_API, payload, onEvent, signal);
     }
 
     function renderInlineText(text) {
@@ -2911,33 +2934,1171 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function SupervisorHubTabPage(props) {
+      ensureStyle();
+      const propSid = props?.sessionId || props?.session?.id || props?.agent?.session?.id || '';
+      const [busSid, setBusSid] = useState(sessionBus.sessionId);
+      const [viewSid, setViewSid] = useState(null);
+      const pageRef = useRef(null);
+      useEffect(() => sessionBus.subscribe(setBusSid), []);
+      useEffect(() => {
+        const container = pageRef.current?.closest('[data-conversation-content]');
+        if (!container) {
+          setViewSid(undefined);
+          return;
+        }
+        const syncSession = () => setViewSid(container.getAttribute('data-conversation-session') || '');
+        syncSession();
+        const observer = new MutationObserver(syncSession);
+        observer.observe(container, { attributes: true, attributeFilter: ['data-conversation-session'] });
+        return () => observer.disconnect();
+      }, []);
+      const sessionId = String(propSid || (viewSid === undefined ? busSid : viewSid) || '');
+
+      const [supState, setSup] = useState(null);
+      const sup = supState?.sessionId === sessionId ? supState : supervisorCache.get(sessionId) || null;
+      const [loadErr, setLoadErr] = useState('');
+      const [draft, setDraft] = useState('');
+      const [commandIndex, setCommandIndex] = useState(0);
+      const commandMenuId = useId();
+      const settingsId = useId();
+      const settingsRef = useRef(null);
+      const settingsButtonRef = useRef(null);
+      const [settingsOpen, setSettingsOpen] = useState(false);
+      const [syncDsh, setSyncDsh] = useState(true);
+      const [toast, setToast] = useState('');
+      const [err, setErr] = useState('');
+      const [rewindBusy, setRewindBusy] = useState(false);
+      const [mcpBusy, setMcpBusy] = useState(false);
+      const [legacyOpen, setLegacyOpen] = useState(false);
+      const [legacyData, setLegacyData] = useState(null);
+      const bodyRef = useRef(null);
+      const stickBottomRef = useRef(true);
+      const sessionScope = useRef(null);
+      const composingRef = useRef(false);
+      const textareaRef = useRef(null);
+
+      useEffect(() => {
+        const menu = settingsRef.current;
+        if (!menu) return;
+        const syncOpen = () => setSettingsOpen(menu.matches(':popover-open'));
+        const reposition = () => {
+          if (menu.matches(':popover-open') && settingsButtonRef.current) {
+            positionPopover(menu, settingsButtonRef.current);
+          }
+        };
+        menu.addEventListener('toggle', syncOpen);
+        window.addEventListener('resize', reposition);
+        return () => {
+          menu.removeEventListener('toggle', syncOpen);
+          window.removeEventListener('resize', reposition);
+        };
+      }, []);
+
+      useEffect(() => {
+        const menu = settingsRef.current;
+        if (menu?.matches(':popover-open')) menu.hidePopover();
+        setLegacyOpen(false);
+        setLegacyData(null);
+      }, [sessionId]);
+
+      const applyStreamEvent = useCallback((ev) => {
+        if (sessionScope.current?.id !== sessionId || !ev || typeof ev !== 'object') return;
+        if (ev.type === 'state' && ev.chat) {
+          setSup((previous) => ({
+            ...ev.chat,
+            totalDshMessages: ev.chat.totalDshMessages ?? (previous?.sessionId === sessionId ? previous.totalDshMessages : undefined),
+          }));
+          return;
+        }
+        if (ev.type === 'start') {
+          setErr('');
+          setSup((prev) => {
+            const base = prev || { sessionId, messages: [] };
+            const existingIds = new Set((base.messages || []).map((m) => m.id));
+            const nextMsgs = [...(base.messages || [])];
+            if (ev.userMessage && !existingIds.has(ev.userMessage.id)) nextMsgs.push(ev.userMessage);
+            if (ev.assistantMessage && !existingIds.has(ev.assistantMessage.id)) nextMsgs.push(ev.assistantMessage);
+            return { ...base, status: 'streaming', currentStep: ev.step || '思考中...', messages: nextMsgs };
+          });
+          return;
+        }
+        if (ev.type === 'step') {
+          setSup((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  currentStep: ev.step || prev.currentStep,
+                  ...(ev.childSessionId ? { childSessionId: ev.childSessionId } : {}),
+                }
+              : prev
+          );
+          return;
+        }
+        if (ev.type === 'delta') {
+          setSup((prev) => {
+            if (!prev) return prev;
+            const msgs = (prev.messages || []).map((m) =>
+              m.id === ev.messageId ? { ...m, text: (m.text || '') + (ev.delta || ''), status: 'streaming' } : m
+            );
+            return { ...prev, status: 'streaming', currentStep: ev.step || '生成中...', messages: msgs };
+          });
+          return;
+        }
+        if (ev.type === 'done' || ev.type === 'aborted' || ev.type === 'error') {
+          setSup((prev) => {
+            if (!prev) return prev;
+            const msgs = ev.message
+              ? (prev.messages || []).map((m) => (m.id === ev.message.id ? ev.message : m))
+              : prev.messages || [];
+            return {
+              ...prev,
+              status: ev.type === 'error' ? 'error' : 'idle',
+              currentStep: '',
+              ...(ev.childSessionId !== undefined ? { childSessionId: ev.childSessionId } : {}),
+              ...(typeof ev.syncedMessageCount === 'number' ? { syncedMessageCount: ev.syncedMessageCount } : {}),
+              ...(typeof ev.totalSyncedChars === 'number' ? { totalSyncedChars: ev.totalSyncedChars } : {}),
+              ...(typeof ev.compactCount === 'number' ? { compactCount: ev.compactCount } : {}),
+              ...(typeof ev.hasPendingHandover === 'boolean' ? { hasPendingHandover: ev.hasPendingHandover } : {}),
+              messages: msgs,
+            };
+          });
+          if (ev.type === 'error' && ev.error) setErr(ev.error);
+          return;
+        }
+        if (ev.type === 'reset') {
+          setSup((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'idle',
+                  currentStep: '',
+                  childSessionId: '',
+                  syncedMessageCount: 0,
+                  totalSyncedChars: 0,
+                  compactCount: 0,
+                  hasPendingHandover: false,
+                  messages: [],
+                }
+              : prev
+          );
+        }
+      }, [sessionId]);
+
+      const scrollToBottom = useCallback(() => {
+        const doScroll = () => {
+          const el = bodyRef.current;
+          if (!el) return;
+          if (el.scrollHeight > el.clientHeight + 2) {
+            el.scrollTop = el.scrollHeight;
+          }
+        };
+        doScroll();
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            doScroll();
+            requestAnimationFrame(doScroll);
+          });
+        }
+      }, []);
+
+      const runStream = useCallback(async (payload) => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId) return;
+        scope.stream?.abort();
+        const controller = new AbortController();
+        scope.stream = controller;
+        scope.streamRevision += 1;
+        try {
+          await streamSupervisorChat({ ...payload, sessionId }, (event) => {
+            if (sessionScope.current === scope && scope.stream === controller) applyStreamEvent(event);
+          }, controller.signal);
+        } finally {
+          if (scope.stream === controller) scope.stream = null;
+        }
+      }, [sessionId, applyStreamEvent]);
+
+      const loadState = useCallback((includeDshMessageCount = false) => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId) return;
+        if (scope.request) return scope.request;
+        const streamRevision = scope.streamRevision;
+        const signal = AbortSignal.any([scope.controller.signal, AbortSignal.timeout(5000)]);
+        scope.request = callApi({ op: 'supervisorState', sessionId, includeDshMessageCount }, signal)
+          .then((data) => {
+            if (sessionScope.current !== scope || scope.streamRevision !== streamRevision) return;
+            if (!data?.ok || data.supervisor?.sessionId !== sessionId) throw new Error(data?.error || '无法读取监工状态');
+            scope.loaded = true;
+            scope.failures = 0;
+            if (Number.isFinite(data.supervisor.totalDshMessages)) scope.countAt = Date.now();
+            setLoadErr('');
+            setSup((previous) => {
+              const prior = previous?.sessionId === sessionId ? previous : null;
+              return {
+                ...data.supervisor,
+                totalDshMessages: data.supervisor.totalDshMessages ?? prior?.totalDshMessages,
+              };
+            });
+            if (data.supervisor.status === 'streaming' && !scope.stream) {
+              runStream({ op: 'attach', includeDshMessageCount: false }).catch(() => {});
+            }
+          })
+          .catch(() => {
+            if (sessionScope.current === scope && !scope.controller.signal.aborted) {
+              scope.failures += 1;
+              setLoadErr('监工服务连接暂时不可用，正在重连。');
+            }
+          })
+          .finally(() => {
+            scope.request = null;
+          });
+        return scope.request;
+      }, [sessionId, runStream]);
+
+      useEffect(() => {
+        setSup(supervisorCache.get(sessionId) || null);
+        setLoadErr('');
+        setErr('');
+        stickBottomRef.current = true;
+        if (!sessionId) return;
+        const scope = {
+          id: sessionId,
+          controller: new AbortController(),
+          stream: null,
+          request: null,
+          loaded: false,
+          countAt: 0,
+          streamRevision: 0,
+          failures: 0,
+        };
+        sessionScope.current = scope;
+        let timer;
+        const refresh = async () => {
+          if (scope.controller.signal.aborted) return;
+          if (!scope.stream) await loadState(!scope.loaded || Date.now() - scope.countAt >= 12000);
+          if (scope.controller.signal.aborted) return;
+          const delay = scope.failures ? Math.min(8000, 1000 * 2 ** Math.min(scope.failures, 3)) : 2500;
+          timer = setTimeout(refresh, delay);
+        };
+        refresh();
+        return () => {
+          scope.controller.abort();
+          scope.stream?.abort();
+          clearTimeout(timer);
+          if (sessionScope.current === scope) sessionScope.current = null;
+        };
+      }, [sessionId, loadState]);
+
+      useEffect(() => {
+        if (supState?.sessionId !== sessionId || supState.status === 'streaming') return;
+        supervisorCache.delete(sessionId);
+        supervisorCache.set(sessionId, supState);
+        if (supervisorCache.size > 6) supervisorCache.delete(supervisorCache.keys().next().value);
+      }, [supState, sessionId]);
+
+      useEffect(() => {
+        const el = bodyRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        let wasHidden = el.clientHeight === 0;
+        const ro = new ResizeObserver(() => {
+          const isHidden = el.clientHeight === 0;
+          if (wasHidden && !isHidden) {
+            stickBottomRef.current = true;
+            scrollToBottom();
+          } else if (!isHidden && stickBottomRef.current) {
+            scrollToBottom();
+          }
+          wasHidden = isHidden;
+        });
+        ro.observe(el);
+        return () => ro.disconnect();
+      }, [scrollToBottom]);
+
+      const tabMode = sup?.activeTabMode === 'dsh' ? 'dsh' : 'mcp';
+      useEffect(() => {
+        if (tabMode === 'dsh' && stickBottomRef.current) scrollToBottom();
+      }, [tabMode, sup?.messages, sup?.currentStep, scrollToBottom]);
+
+      const isStreaming = sup?.status === 'streaming';
+      const catalog = sup?.modelCatalog || [];
+      const curProviderObj =
+        catalog.find((p) => p.id === sup?.provider) || catalog[0] || null;
+      const effectiveProvider = sup?.provider || '';
+      const modelsOfProvider = curProviderObj?.models || [];
+      const curModelMeta = modelsOfProvider.find((m) => m.id === sup?.model) || null;
+      const supportedEfforts =
+        curModelMeta?.reasoningEfforts?.length > 0 ? curModelMeta.reasoningEfforts : EFFORTS;
+
+      const hasDshMessageCount = Number.isFinite(sup?.totalDshMessages);
+      const unsyncedCount = Math.max(0, Number(sup?.totalDshMessages || 0) - Number(sup?.syncedMessageCount || 0));
+      const messages = sup?.messages || [];
+      const hasRewindableTurn = messages.some((m) => m?.role === 'user');
+      const fmtChars = (n) => {
+        const v = Number(n || 0);
+        if (v <= 0) return '0 字';
+        return v >= 1000 ? `${(v / 1000).toFixed(1)}K 字` : `${v} 字`;
+      };
+
+      const handleConfigChange = async (patch) => {
+        if (!sessionId) return;
+        try {
+          const res = await callApi({ op: 'setSupervisorConfig', sessionId, patch });
+          if (res?.ok && res.supervisor) {
+            setSup((prev) => ({
+              ...res.supervisor,
+              totalDshMessages: res.supervisor.totalDshMessages ?? prev?.totalDshMessages,
+            }));
+          } else {
+            await loadState();
+          }
+        } catch (e) {
+          setErr(e?.message || String(e));
+        }
+      };
+
+      const handleCopy = (text, label = '已复制到剪贴板') => {
+        try {
+          navigator.clipboard?.writeText?.(String(text || ''));
+          setToast(label);
+          setErr('');
+        } catch {
+          setErr('复制失败，请手动选中复制');
+        }
+      };
+
+      const handleMcpBindToggle = async (bind) => {
+        if (!sessionId || mcpBusy) return;
+        setMcpBusy(true);
+        setErr('');
+        try {
+          const cwd = sup?.mcpInfo?.cwd || '';
+          const res = await callApi({ op: bind ? 'mcpBind' : 'mcpUnbind', sessionId, cwd });
+          if (!res?.ok) throw new Error(res?.error || '操作失败');
+          setToast(bind ? '已将当前会话设为本工作区 MCP 绑定目标' : '已取消当前会话的 MCP 绑定');
+          await loadState();
+        } catch (e) {
+          setErr(e?.message || String(e));
+        } finally {
+          setMcpBusy(false);
+        }
+      };
+
+      const handleToggleLegacy = async () => {
+        if (legacyOpen) {
+          setLegacyOpen(false);
+          return;
+        }
+        setLegacyOpen(true);
+        if (legacyData || !sessionId) return;
+        try {
+          const res = await callApi({ op: 'legacyAgyHistory', sessionId });
+          if (res?.ok) setLegacyData(res);
+        } catch (e) {
+          setErr(e?.message || String(e));
+        }
+      };
+
+      const handleSend = async (overrideText) => {
+        const text = String(overrideText !== undefined ? overrideText : draft).trim();
+        if (!text || !sessionId) return;
+        if (overrideText === undefined) {
+          const cmd = commands.find((item) => item.name === text.toLowerCase());
+          if (cmd) {
+            setDraft('');
+            setCommandIndex(0);
+            if (textareaRef.current) textareaRef.current.style.height = '44px';
+            cmd.run();
+            return;
+          }
+        }
+        const scope = sessionScope.current;
+        if (!sup || isStreaming || scope?.stream) return;
+        if (overrideText === undefined) {
+          setDraft('');
+          if (textareaRef.current) textareaRef.current.style.height = '44px';
+        }
+        setErr('');
+        setToast('');
+        stickBottomRef.current = true;
+        try {
+          await runStream({
+            op: 'send',
+            text,
+            provider: sup.provider || '',
+            model: sup.model || '',
+            reasoningEffort: sup.reasoningEffort || '',
+            mode: sup.mode || 'plan',
+            syncDshHistory: syncDsh,
+            includeTools: Boolean(sup.syncIncludeTools),
+          });
+        } catch (e) {
+          if (sessionScope.current === scope && e?.name !== 'AbortError') {
+            setErr(e?.message || String(e));
+            loadState();
+          }
+        }
+      };
+
+      const handleAbort = async () => {
+        if (!sessionId) return;
+        try {
+          const res = await callApi({ op: 'supervisorAbort', sessionId });
+          if (!res?.ok) throw new Error(res?.error || '无法停止回复');
+          setErr('');
+          setToast(res.aborted ? '已停止内置监工本轮生成' : '当前没有正在生成的回复');
+          await loadState();
+        } catch (e) {
+          setErr(e?.message || String(e));
+        }
+      };
+
+      const handleCompact = async () => {
+        if (!sessionId || isStreaming) return;
+        setErr('');
+        try {
+          const res = await callApi({ op: 'supervisorCompact', sessionId });
+          if (!res?.ok || !res.supervisor) throw new Error(res?.error || '压缩失败');
+          setSup(res.supervisor);
+          setToast('已生成上下文交接单并重置底层监工会话');
+        } catch (e) {
+          setErr(e?.message || String(e));
+        }
+      };
+
+      const handleRewind = async ({ turns = 1, toMessageId = '' } = {}) => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId || rewindBusy) return;
+        setErr('');
+        if (!sup || isStreaming || scope.stream) {
+          setToast(isStreaming || scope.stream ? '请先点击「停止」后再回退。' : '正在加载会话，请稍后再试。');
+          return;
+        }
+        if (!hasRewindableTurn) {
+          setToast('没有可回退的上一轮对话。');
+          return;
+        }
+        setRewindBusy(true);
+        setToast('');
+        try {
+          const res = await callApi({ op: 'supervisorRewind', sessionId, turns, toMessageId }, scope.controller.signal);
+          if (sessionScope.current !== scope) return;
+          if (!res?.ok || !res.supervisor) throw new Error(res?.error || '回退失败');
+          stickBottomRef.current = true;
+          setSup(res.supervisor);
+          if (res.restoredDraft) {
+            setDraft(res.restoredDraft);
+            requestAnimationFrame(() => {
+              const ta = textareaRef.current;
+              if (ta) {
+                ta.style.height = '44px';
+                ta.style.height = `${Math.min(180, ta.scrollHeight)}px`;
+                ta.focus();
+              }
+            });
+          }
+          setToast(
+            res.restoredDraft
+              ? '已无痕回退，原消息已放回输入框（下一轮将用干净内置会话续聊）'
+              : '已无痕回退上一轮对话'
+          );
+        } catch (e) {
+          if (sessionScope.current === scope && e?.name !== 'AbortError') setErr(e?.message || String(e));
+        } finally {
+          if (sessionScope.current === scope) setRewindBusy(false);
+        }
+      };
+
+      const handleReset = async () => {
+        const scope = sessionScope.current;
+        if (!scope || scope.id !== sessionId) return;
+        try {
+          scope.stream?.abort();
+          scope.streamRevision += 1;
+          const res = await callApi({ op: 'supervisorReset', sessionId }, scope.controller.signal);
+          if (sessionScope.current !== scope) return;
+          if (!res?.ok || !res.supervisor) throw new Error(res?.error || '重置失败');
+          setSup(res.supervisor);
+          setErr('');
+          setToast('已开启全新的内置监工对话');
+        } catch (e) {
+          if (sessionScope.current === scope) setErr(e?.message || String(e));
+        }
+      };
+
+      const handleDispatch = async (msgText) => {
+        if (!sessionId || !msgText) return;
+        try {
+          const res = await callApi({ op: 'supervisorDispatch', sessionId, text: msgText });
+          if (res?.ok) {
+            setToast(res.note || '已派发给 DSH 执行');
+            setErr('');
+          } else {
+            setErr(res?.error || '派发失败');
+          }
+        } catch (e) {
+          setErr(e?.message || String(e));
+        }
+      };
+
+      const commands = [
+        { name: '/rewind', description: '无痕回退上一轮（撤回并放回输入框，新开干净会话）', run: () => handleRewind() },
+        { name: '/compact', description: '生成监工交接单并重置底层上下文窗口', run: () => handleCompact() },
+        { name: '/stop', description: '停止当前内置监工回复', run: () => handleAbort() },
+        { name: '/help', description: '显示可用的本地命令', run: () => {
+          setErr('');
+          setToast('可用命令：/rewind 无痕回退 · /compact 压缩续聊 · /stop 停止回复 · /help 显示帮助');
+        } },
+      ];
+      const commandPrefix = draft.match(/^\s*(\/[^\s]*)$/)?.[1]?.toLowerCase();
+      const commandSuggestions = commandPrefix && commandIndex >= 0
+        ? commands.filter((command) => command.name.startsWith(commandPrefix))
+        : [];
+
+      const showSettings = (e) => {
+        const menu = settingsRef.current;
+        const trigger = e.currentTarget;
+        if (menu.matches(':popover-open')) {
+          menu.hidePopover();
+          return;
+        }
+        menu.showPopover({ source: trigger });
+        positionPopover(menu, trigger);
+        menu.querySelector('input')?.focus({ preventScroll: true });
+      };
+
+      const mcpInfo = sup?.mcpInfo || null;
+      const bridge = mcpInfo?.bridge || null;
+      const boundHere = Boolean(mcpInfo?.isCurrentSessionBound);
+      const otherBound =
+        mcpInfo?.workspaceBinding && mcpInfo.workspaceBinding.sessionId !== sessionId
+          ? mcpInfo.workspaceBinding
+          : null;
+      const legacyInfo = sup?.legacyAgyInfo || null;
+      const mcpActivity = sup?.mcpActivity || [];
+
+      const bindPhrase = mcpInfo?.cwd
+        ? `请用 dsh-mcp 绑定并监督这个 DSH 会话：sessionId=${sessionId}，cwd=${mcpInfo.cwd}`
+        : `请用 dsh-mcp 绑定并监督这个 DSH 会话：sessionId=${sessionId}`;
+      const inheritPhrase = `${bindPhrase}。先调用 dsh_read_agy_history 继承之前的监工记录，再增量读取 DSH 最新进展。`;
+
+      const settings = [
+        {
+          id: 'sync',
+          label: unsyncedCount ? `同步 DSH 上下文 (+${unsyncedCount})` : '同步 DSH 上下文',
+          checked: syncDsh,
+          change: setSyncDsh,
+        },
+        {
+          id: 'tools',
+          label: '附带工具详情',
+          checked: Boolean(sup?.syncIncludeTools),
+          disabled: !syncDsh,
+          change: (syncIncludeTools) => handleConfigChange({ syncIncludeTools }),
+        },
+        {
+          id: 'dispatch',
+          label: '自动指挥 DSH',
+          checked: sup?.autoDispatch !== false,
+          change: (autoDispatch) => handleConfigChange({ autoDispatch }),
+        },
+        {
+          id: 'feedback',
+          label: '完工自动回传验收',
+          checked: sup?.autoFeedback !== false,
+          change: (autoFeedback) => handleConfigChange({ autoFeedback }),
+        },
+      ];
+      const settingsMenu = h('div', {
+        id: settingsId, ref: settingsRef, popover: 'auto', role: 'dialog',
+        'aria-labelledby': `${settingsId}-title`, className: 'dc-settings-menu',
+      },
+      h('div', { id: `${settingsId}-title`, className: 'dc-settings-heading' }, '内置监工设置'),
+      h('div', { className: 'dc-settings-grid' }, settings.map((setting) => h('label', {
+        key: setting.id, className: 'dc-settings-item',
+      }, h('input', {
+        type: 'checkbox', checked: setting.checked, disabled: setting.disabled,
+        onChange: (e) => setting.change(e.currentTarget.checked),
+      }), h('span', null, setting.label)))),
+      h('div', { className: 'dc-settings-selects' },
+        h('label', { className: 'dc-settings-field' }, '联动轮数上限', h('select', {
+          className: 'dc-select', value: String(sup?.maxAutoRounds ?? 10),
+          onChange: (e) => handleConfigChange({ maxAutoRounds: Number(e.currentTarget.value) }),
+        }, [3, 5, 10, 20, 0].map((rounds) => h('option', { key: rounds, value: String(rounds) },
+          rounds ? `${rounds} 轮` : '不限'))))));
+
+      return h(
+        'div',
+        { className: 'dc-chat-page', ref: pageRef },
+        h(
+          'div',
+          { className: 'dc-chat-head' },
+          h(
+            'div',
+            { className: 'dc-chat-head-status' },
+            h('span', {
+              className: `dc-dot ${tabMode === 'mcp' ? (boundHere ? 'on' : bridge?.running ? 'warn' : '') : isStreaming ? 'warn' : 'on'}`,
+              'aria-hidden': true,
+            }),
+            h(
+              'div',
+              { className: 'dc-mode-switch', role: 'tablist', 'aria-label': '监工模式切换' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': tabMode === 'mcp',
+                  className: `dc-mode-btn ${tabMode === 'mcp' ? 'on' : ''}`,
+                  onClick: () => handleConfigChange({ activeTabMode: 'mcp' }),
+                },
+                '外部 Antigravity (MCP)'
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': tabMode === 'dsh',
+                  className: `dc-mode-btn ${tabMode === 'dsh' ? 'on' : ''}`,
+                  onClick: () => handleConfigChange({ activeTabMode: 'dsh' }),
+                },
+                '内置模型监工 (DSH)'
+              )
+            ),
+            tabMode === 'mcp'
+              ? h(
+                  'span',
+                  { className: 'dc-badge' },
+                  bridge?.running
+                    ? `MCP 就绪 127.0.0.1:${bridge.port}${bridge.activeWatchers > 0 ? ` · 监听中(${bridge.activeWatchers})` : ''}`
+                    : 'MCP 桥接未启动'
+                )
+              : h(
+                  React.Fragment,
+                  null,
+                  h('span', { className: 'dc-badge' }, isStreaming ? sup?.currentStep || '生成中...' : 'DSH 原生引擎'),
+                  h(
+                    'span',
+                    { className: 'dc-badge' },
+                    `DSH 上下文：${hasDshMessageCount ? `${sup.syncedMessageCount || 0}/${sup.totalDshMessages}` : '计数中'}${
+                      sup?.totalSyncedChars > 0 ? ` · 累计 ${fmtChars(sup.totalSyncedChars)}` : ''
+                    }${unsyncedCount > 0 ? ` (+${unsyncedCount} 待同步)` : ''}`
+                  ),
+                  sup?.compactCount > 0 && h('span', { className: 'dc-badge' }, `已压缩 ${sup.compactCount} 次`)
+                )
+          ),
+          tabMode === 'dsh' &&
+            h(
+              'div',
+              { className: 'dc-chat-head-tools' },
+              h(
+                'select',
+                {
+                  className: 'dc-select',
+                  'aria-label': '内置监工模型源',
+                  value: effectiveProvider,
+                  disabled: !sup || isStreaming,
+                  onChange: (e) => {
+                    const nextProv = e.target.value;
+                    const provObj = catalog.find((p) => p.id === nextProv);
+                    const firstModel = provObj?.models?.[0]?.id || '';
+                    handleConfigChange({ provider: nextProv, model: firstModel });
+                  },
+                },
+                h('option', { value: '' }, '引擎：跟随会话默认'),
+                catalog.map((p) => h('option', { key: p.id, value: p.id }, p.displayName || p.id))
+              ),
+              effectiveProvider &&
+                h(
+                  'select',
+                  {
+                    className: 'dc-select',
+                    'aria-label': '内置监工模型',
+                    value: sup?.model || '',
+                    disabled: !sup || isStreaming,
+                    onChange: (e) => handleConfigChange({ model: e.target.value }),
+                  },
+                  h('option', { value: '' }, '默认模型'),
+                  modelsOfProvider.map((m) => h('option', { key: m.id, value: m.id }, m.name || m.id))
+                ),
+              effectiveProvider &&
+                h(
+                  'select',
+                  {
+                    className: 'dc-select',
+                    'aria-label': '思考强度',
+                    value: sup?.reasoningEffort || '',
+                    disabled: !sup || isStreaming,
+                    onChange: (e) => handleConfigChange({ reasoningEffort: e.target.value }),
+                  },
+                  h('option', { value: '' }, '思考：默认'),
+                  supportedEfforts.map((ef) => h('option', { key: ef, value: ef }, ef))
+                ),
+              h(
+                'select',
+                {
+                  className: 'dc-select',
+                  'aria-label': '内置监工权限模式',
+                  value: sup?.mode || 'plan',
+                  disabled: !sup || isStreaming,
+                  onChange: (e) => handleConfigChange({ mode: e.target.value }),
+                },
+                h('option', { value: 'plan' }, 'plan（只读讨论/审查）'),
+                h('option', { value: 'accept-edits' }, 'accept-edits（可改文件）')
+              ),
+              h(
+                'div',
+                { className: 'dc-chat-head-actions' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dc-btn',
+                    disabled: !sup || isStreaming || messages.length === 0,
+                    onClick: handleCompact,
+                  },
+                  '压缩续聊'
+                ),
+                h('button', { type: 'button', className: 'dc-btn', disabled: !sup, onClick: handleReset }, '新对话')
+              )
+            )
+        ),
+        tabMode === 'mcp'
+          ? h(
+              'div',
+              { className: 'dc-chat-body' },
+              h(
+                'div',
+                { className: 'dc-chat-inner' },
+                (err || toast || loadErr) &&
+                  h(
+                    'div',
+                    { className: `dc-command-feedback${err || loadErr ? ' err' : ''}` },
+                    h('span', { role: err || loadErr ? 'alert' : 'status' }, err || loadErr || toast),
+                    h('button', { type: 'button', className: 'dc-btn', onClick: () => { setErr(''); setToast(''); setLoadErr(''); } }, '关闭')
+                  ),
+                h(
+                  'div',
+                  { className: 'dc-card', style: { padding: '16px 18px', gap: 10 } },
+                  h(
+                    'div',
+                    { className: 'dc-row' },
+                    h('span', { className: `dc-dot ${boundHere ? 'on' : bridge?.running ? 'warn' : ''}` }),
+                    h('strong', { style: { fontSize: 15 } }, '官方 Antigravity / 外部 MCP 监工联调台'),
+                    boundHere && h('span', { className: 'dc-badge' }, '★ 当前为本工作区绑定目标'),
+                    bridge?.activeWatchers > 0 && h('span', { className: 'dc-badge warn' }, `后台唤醒监听中 (${bridge.activeWatchers})`)
+                  ),
+                  h(
+                    'div',
+                    { className: 'dc-muted' },
+                    boundHere
+                      ? `本会话（${sessionId}）已绑定为工作区 ${mcpInfo?.cwd || ''} 的默认 MCP 靶标。在官方 Antigravity 对话中可直接读取增量、派发指令，并挂起 dsh-watch 自动唤醒验收。`
+                      : otherBound
+                      ? `当前工作区已绑定到其他会话（${otherBound.sessionId.slice(-8)}）。如果你刚分叉出本会话，点下方按钮即可一键切换过来。`
+                      : '仅在明确绑定后才对外生效（零外部 CLI 风险）。在下方一键绑定或复制口令贴给官方 Antigravity 即可开始监工。'
+                  ),
+                  h(
+                    'div',
+                    { className: 'dc-row', style: { paddingTop: 2 } },
+                    boundHere
+                      ? h(
+                          'button',
+                          { type: 'button', className: 'dc-btn', disabled: mcpBusy || !sessionId, onClick: () => handleMcpBindToggle(false) },
+                          '取消 MCP 绑定'
+                        )
+                      : h(
+                          'button',
+                          { type: 'button', className: 'dc-btn primary', disabled: mcpBusy || !sessionId, onClick: () => handleMcpBindToggle(true) },
+                          '设为本工作区 MCP 绑定目标'
+                        ),
+                    h(
+                      'button',
+                      { type: 'button', className: 'dc-btn', disabled: !sessionId, onClick: () => handleCopy(bindPhrase, '已复制绑定口令，直接粘贴到官方 Antigravity 对话发送即可') },
+                      '复制绑定口令'
+                    ),
+                    legacyInfo &&
+                      h(
+                        'button',
+                        { type: 'button', className: 'dc-btn', disabled: !sessionId, onClick: () => handleCopy(inheritPhrase, '已复制「绑定 + 继承原监工历史」口令') },
+                        `复制继承历史口令 (${legacyInfo.messageCount} 条)`
+                      ),
+                    h(
+                      'button',
+                      { type: 'button', className: 'dc-btn', onClick: () => loadState(true) },
+                      '刷新状态'
+                    )
+                  ),
+                  sessionId &&
+                    h(
+                      'pre',
+                      {
+                        style: {
+                          margin: '2px 0 0',
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          fontSize: 12,
+                          overflow: 'auto',
+                          background: 'var(--dsw-alias-bg-layer-2,rgba(128,128,128,.08))',
+                        },
+                      },
+                      bindPhrase
+                    )
+                ),
+                h(
+                  'div',
+                  { className: 'dc-card', style: { padding: '14px 16px', gap: 10 } },
+                  h(
+                    'div',
+                    { className: 'dc-row' },
+                    h('strong', null, `MCP 实时指令与唤醒动态（${mcpActivity.length}）`),
+                    h('span', { className: 'dc-muted' }, '显示外部 Antigravity / Codex 通过 dsh-mcp 发来的绑定、派发与自动唤醒记录')
+                  ),
+                  mcpActivity.length === 0
+                    ? h('div', { className: 'dc-muted' }, '暂无外部 MCP 交互记录。在官方 Antigravity 中发送上面的绑定口令即可看到实时动态。')
+                    : h(
+                        'div',
+                        { className: 'dc-mcp-feed' },
+                        [...mcpActivity].reverse().map((item) =>
+                          h(
+                            'div',
+                            { key: item.id, className: 'dc-mcp-item' },
+                            h(
+                              'div',
+                              { className: 'dc-row' },
+                              h('span', { className: 'dc-badge' }, item.kind),
+                              h('strong', { style: { fontSize: 12.5 } }, item.title),
+                              h('span', { className: 'dc-spacer' }),
+                              h('span', { className: 'dc-muted', style: { fontSize: 11 } }, item.at ? new Date(item.at).toLocaleTimeString() : '')
+                            ),
+                            item.detail && h('div', { className: 'dc-mcp-item-detail' }, item.detail)
+                          )
+                        )
+                      )
+                ),
+                legacyInfo &&
+                  h(
+                    'div',
+                    { className: 'dc-card', style: { padding: '14px 16px', gap: 10 } },
+                    h(
+                      'div',
+                      { className: 'dc-row' },
+                      h('strong', null, `本地留存的原 Antigravity 监工记录（${legacyInfo.messageCount} 条）`),
+                      h('span', { className: 'dc-badge' }, `DSH 会话 ${legacyInfo.sourceSessionId.slice(-8)}`),
+                      h('span', { className: 'dc-spacer' }),
+                      h(
+                        'button',
+                        { type: 'button', className: 'dc-btn', onClick: handleToggleLegacy },
+                        legacyOpen ? '收起记录' : '查看本地存档'
+                      )
+                    ),
+                    legacyOpen &&
+                      (legacyData?.messages?.length > 0
+                        ? h(
+                            'div',
+                            { className: 'dc-mcp-feed' },
+                            legacyData.messages.slice(-16).map((m) =>
+                              h(
+                                'div',
+                                { key: m.id, className: 'dc-mcp-item' },
+                                h(
+                                  'div',
+                                  { className: 'dc-row' },
+                                  h('span', { className: 'dc-badge' }, m.role === 'user' ? '用户/回传' : m.kind || '原 Antigravity'),
+                                  h('span', { className: 'dc-muted', style: { fontSize: 11 } }, m.createdAt ? new Date(m.createdAt).toLocaleString() : ''),
+                                  h('span', { className: 'dc-spacer' }),
+                                  h('button', { type: 'button', className: 'dc-btn', onClick: () => handleCopy(m.text, '已复制该条存档') }, '复制')
+                                ),
+                                h('div', { className: 'dc-mcp-item-detail' }, m.text)
+                              )
+                            )
+                          )
+                        : h('div', { className: 'dc-muted' }, '正在加载本地存档…'))
+                  )
+              )
+            )
+          : h(
+              React.Fragment,
+              null,
+              h(
+                'div',
+                {
+                  className: 'dc-chat-body',
+                  ref: bodyRef,
+                  onScroll: (e) => {
+                    const el = e.currentTarget;
+                    if (el.clientHeight > 0) {
+                      stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+                    }
+                  },
+                },
+                h(
+                  'div',
+                  { className: 'dc-chat-inner' },
+                  (!sup || loadErr) &&
+                    h(
+                      'div',
+                      { className: 'dc-chat-state', role: 'status' },
+                      loadErr || (sessionId ? '正在加载内置监工…' : '正在连接 DSH 会话…'),
+                      loadErr && h('button', { className: 'dc-btn', type: 'button', onClick: () => loadState() }, '立即重试')
+                    ),
+                  sup && !loadErr && messages.length === 0 &&
+                    h(
+                      'div',
+                      { className: 'dc-card', style: { padding: '20px 22px', gap: 12 } },
+                      h('strong', { style: { fontSize: 15 } }, '内置模型监工（直连 DSH 已配置模型 · 零外部 CLI）'),
+                      h('div', { className: 'dc-muted' }, '可在上方任选 GLM / Hy4 / DeepSeek 等已配置模型担任独立监工，支持增量同步主会话、自动下发指令、完工回传验收和无痕回退。'),
+                      h(
+                        'div',
+                        { className: 'dc-row', style: { paddingTop: 4 } },
+                        h(
+                          'button',
+                          { className: 'dc-chip-btn', onClick: () => handleSend('看看当前 DSH 主会话之前的对话记录，帮我找找问题和隐患，有不合理的地方直接反驳我。') },
+                          '看看主会话记录，找找问题'
+                        ),
+                        h(
+                          'button',
+                          { className: 'dc-chip-btn', onClick: () => handleSend('先别改代码，结合当前工作区和我讨论一下最佳方案，有不清楚的直接追问我。') },
+                          '先只读讨论方案，鼓励挑刺和提问'
+                        )
+                      )
+                    ),
+                  messages.map((m) =>
+                    m.role === 'user'
+                      ? h(
+                          'div',
+                          { key: m.id, className: 'dc-msg-user' },
+                          (m.isAutoFeedback || m.syncedDshCount > 0) &&
+                            h(
+                              'div',
+                              { className: 'dc-muted', style: { fontSize: 11, marginBottom: 4 } },
+                              m.isAutoFeedback
+                                ? `DSH 自动回传验收${m.syncedDshCount > 0 ? ` · 新增 ${m.syncedDshCount} 段${m.syncedDshChars > 0 ? `（${fmtChars(m.syncedDshChars)}）` : ''}` : ''}`
+                                : `已附带 ${m.syncedDshCount} 段 DSH 上下文${m.syncedDshChars > 0 ? `（${fmtChars(m.syncedDshChars)}）` : ''}`
+                            ),
+                          m.text,
+                          h(
+                            'div',
+                            { className: 'dc-msg-user-actions' },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dc-mini-link',
+                                disabled: isStreaming || rewindBusy,
+                                title: '无痕回退到这一轮：撤回本轮及之后的消息，并用此前摘要新开干净内置会话',
+                                onClick: () => handleRewind({ toMessageId: m.id }),
+                              },
+                              '↩ 回退到此'
+                            )
+                          )
+                        )
+                      : h(
+                          'div',
+                          { key: m.id, className: `dc-msg-agy ${m.status === 'error' ? 'err' : ''} ${m.kind === 'compact' ? 'compact' : ''}` },
+                          h(
+                            'div',
+                            { className: 'dc-msg-meta' },
+                            h('strong', { style: { color: 'var(--dsw-alias-label-primary,inherit)' } }, m.kind === 'compact' ? '上下文压缩交接单' : '内置监工'),
+                            m.model && h('span', { className: 'dc-badge' }, m.provider ? `${m.provider}/${m.model}` : m.model),
+                            m.mode && m.kind !== 'compact' && h('span', { className: 'dc-badge' }, m.mode),
+                            m.status === 'streaming' && h('span', { className: 'dc-badge' }, sup?.currentStep || '生成中...'),
+                            m.status === 'aborted' && h('span', { className: 'dc-badge' }, '已停止'),
+                            h(AgyElapsedTime, { message: m })
+                          ),
+                          renderRichMessage(m.text, m.status === 'streaming'),
+                          m.dispatchedToDsh &&
+                            h(
+                              'div',
+                              {
+                                className: 'dc-row',
+                                style: {
+                                  padding: '6px 10px',
+                                  borderRadius: 8,
+                                  fontSize: 12,
+                                  border:
+                                    m.dispatchedToDsh.target === 'error'
+                                      ? '1px solid rgba(239,68,68,.4)'
+                                      : m.dispatchedToDsh.target === 'guard'
+                                      ? '1px solid rgba(245,158,11,.45)'
+                                      : '1px solid rgba(16,185,129,.4)',
+                                  background:
+                                    m.dispatchedToDsh.target === 'error'
+                                      ? 'rgba(239,68,68,.07)'
+                                      : m.dispatchedToDsh.target === 'guard'
+                                      ? 'rgba(245,158,11,.08)'
+                                      : 'rgba(16,185,129,.08)',
+                                },
+                              },
+                              h('span', null, `${m.dispatchedToDsh.target === 'error' || m.dispatchedToDsh.target === 'guard' ? '⚠ ' : '✓ '}${m.dispatchedToDsh.note || '已下发给 DSH 执行'}`)
+                            ),
+                          m.status !== 'streaming' &&
+                            m.text &&
+                            m.kind !== 'compact' &&
+                            h(
+                              'div',
+                              { className: 'dc-row', style: { paddingTop: 4 } },
+                              h(
+                                'button',
+                                { className: `dc-btn ${m.dispatchedToDsh ? '' : 'primary'}`, onClick: () => handleDispatch(m.text) },
+                                m.dispatchedToDsh ? '再次派给 DSH / 集群' : '派给 DSH / 集群执行'
+                              ),
+                              h('button', { className: 'dc-btn', onClick: () => handleCopy(m.text) }, '复制')
+                            )
+                        )
+                  )
+                )
+              ),
+              h(
+                'div',
+                { className: 'dc-chat-foot' },
+                (err || toast) &&
+                  h(
+                    'div',
+                    { className: `dc-command-feedback${err ? ' err' : ''}` },
+                    h('span', { role: err ? 'alert' : 'status' }, err || toast),
+                    h('button', { type: 'button', className: 'dc-btn', onClick: () => { setErr(''); setToast(''); } }, '关闭')
+                  ),
+                h(
+                  'div',
+                  { className: 'dc-composer-wrap' },
+                  commandSuggestions.length > 0 &&
+                    h(
+                      'div',
+                      { id: commandMenuId, className: 'dc-command-menu', role: 'listbox', 'aria-label': '可用命令' },
+                      commandSuggestions.map((command, index) =>
+                        h(
+                          'button',
+                          {
+                            id: `${commandMenuId}-${index}`,
+                            key: command.name,
+                            type: 'button',
+                            tabIndex: -1,
+                            className: 'dc-command-option',
+                            role: 'option',
+                            'aria-selected': index === commandIndex,
+                            onMouseEnter: () => setCommandIndex(index),
+                            onMouseDown: (e) => e.preventDefault(),
+                            onClick: () => {
+                              setDraft('');
+                              setCommandIndex(0);
+                              command.run();
+                              textareaRef.current?.focus();
+                            },
+                          },
+                          h('span', { className: 'dc-command-name' }, command.name),
+                          h('span', { className: 'dc-command-desc' }, command.description)
+                        )
+                      )
+                    ),
+                  h(
+                    'div',
+                    { className: 'dc-composer' },
+                    h('textarea', {
+                      ref: textareaRef,
+                      className: 'dc-textarea',
+                      placeholder: sessionId ? '给内置监工发消息，输入 / 查看命令…' : '请先打开或创建一个 DSH 会话…',
+                      value: draft,
+                      disabled: !sessionId,
+                      onCompositionStart: () => { composingRef.current = true; },
+                      onCompositionEnd: () => { composingRef.current = false; },
+                      onBlur: () => setCommandIndex(-1),
+                      onChange: (e) => {
+                        setDraft(e.target.value);
+                        setCommandIndex(0);
+                        e.target.style.height = '44px';
+                        e.target.style.height = `${Math.min(180, e.target.scrollHeight)}px`;
+                      },
+                      onKeyDown: (e) => {
+                        if (composingRef.current || e.nativeEvent?.isComposing) return;
+                        if (commandSuggestions.length && e.key === 'Escape') {
+                          e.preventDefault();
+                          setCommandIndex(-1);
+                          return;
+                        }
+                        if (commandSuggestions.length && e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setCommandIndex((idx) => (idx + 1) % commandSuggestions.length);
+                          return;
+                        }
+                        if (commandSuggestions.length && e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setCommandIndex((idx) => (idx - 1 + commandSuggestions.length) % commandSuggestions.length);
+                          return;
+                        }
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          if (commandSuggestions.length) {
+                            const cmd = commandSuggestions[commandIndex] || commandSuggestions[0];
+                            setDraft('');
+                            setCommandIndex(0);
+                            cmd.run();
+                          } else {
+                            handleSend();
+                          }
+                        }
+                      },
+                    }),
+                    h(
+                      'div',
+                      { className: 'dc-composer-tools' },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dc-composer-tool-btn',
+                          ref: settingsButtonRef,
+                          'aria-haspopup': 'dialog',
+                          'aria-expanded': settingsOpen,
+                          'aria-controls': settingsId,
+                          disabled: !sup,
+                          onClick: showSettings,
+                        },
+                        '对话设置',
+                        h('span', { className: 'dc-hero-chevron', 'aria-hidden': true })
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dc-composer-tool-btn',
+                          disabled: !sup || isStreaming || rewindBusy || !hasRewindableTurn,
+                          title: '无痕回退上一轮：撤回上一轮并放回输入框，用前文摘要新开干净内置会话',
+                          onClick: () => handleRewind(),
+                        },
+                        rewindBusy ? '回退中…' : '↩ 回退'
+                      ),
+                      isStreaming
+                        ? h('button', { type: 'button', className: 'dc-btn dc-composer-send danger', onClick: handleAbort }, '停止')
+                        : h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dc-btn dc-composer-send primary',
+                              disabled: !draft.trim() || !sup,
+                              onClick: () => handleSend(),
+                            },
+                            '发送'
+                          )
+                    ),
+                    settingsMenu
+                  )
+                )
+              )
+            )
+      );
+    }
+
     function apply(ctx) {
       const slots = ctx?.get?.('slots') || ctx?.slots;
       if (!slots) return;
       ensureStyle();
-      // Native streaming Antigravity chat tab (hidden when DSH-side AGY is disabled in favor of external dsh-mcp)
-      slots.inject('conversation.view', () => {
-        let disposed = false;
-        let disposeTab = null;
-        callApi({ op: 'armStatus' })
-          .then((data) => {
-            if (disposed || data?.agyDisabled) return;
-            disposeTab = slots.register(
-              { name: 'conversation.view', id: 'dsh-cluster-agy', order: 34, label: () => 'Antigravity' },
-              (props) => h(AgyChatTabPage, props)
-            );
-          })
-          .catch(() => {});
-        return () => {
-          disposed = true;
-          try {
-            disposeTab?.();
-          } catch {
-            // ignore
-          }
-          disposeTab = null;
-        };
-      });
+      // 2-in-1 Supervisor Hub tab: External Antigravity (MCP) + Built-in DSH Model Supervisor
+      slots.inject('conversation.view', () =>
+        slots.register(
+          { name: 'conversation.view', id: 'dsh-cluster-agy', order: 34, label: () => '监工' },
+          (props) => h(SupervisorHubTabPage, props)
+        )
+      );
       // Native conversation view tab (same exact slot as dsh-context's 上下文 / 编队 tabs!)
       slots.inject('conversation.view', () =>
         slots.register(

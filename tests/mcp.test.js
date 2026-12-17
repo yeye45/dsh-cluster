@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { request as httpRequest } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { Readable } from 'node:stream';
+import { setImmediate } from 'node:timers/promises';
 import { apply } from '../lib/index.js';
 import { callBridgeRpc, resolveBridgeFilePath } from '../lib/mcp-client.js';
 
@@ -361,4 +363,222 @@ test('DSH MCP bridge enforces token auth, explicit binding, incremental compact 
   // Bridge file is cleaned up on host dispose
   host.dispose();
   assert.equal(existsSync(bridgeFile), false);
+});
+
+test('2-in-1 Supervisor Hub supports built-in DSH model supervisor (plan read-only guard, auto-dispatch, auto-feedback, compact, traceless rewind) and MCP activity view', { timeout: 10000 }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-sup-hub-'));
+  const effects = [];
+  t.after(() => {
+    for (const d of effects.reverse()) d?.();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  const routes = new Map();
+  const handlers = new Map();
+  const agents = new Map();
+  const followups = [];
+  const childPrompts = [];
+  let guardFn = null;
+  let nextReply = () => '好的，先讨论方案。';
+  let childCount = 0;
+
+  const mainMsgs = [
+    { role: 'user', content: [{ type: 'text', text: '主会话需求：训练 YOLO 检测器' }] },
+    { role: 'assistant', content: [{ type: 'text', text: '主会话已检查 180 张样本。' }] },
+  ];
+
+  const mainAgent = {
+    id: 'session-main-sup-1',
+    status: 'idle',
+    cwd: 'C:\\work\\sup-test',
+    session: {
+      id: 'session-main-sup-1',
+      title: 'YOLO 监工测试',
+      header: { cwd: 'C:\\work\\sup-test', delegationDepth: 0 },
+      deriveMessages: () => mainMsgs,
+    },
+    async followup(msg) {
+      followups.push(msg);
+      mainMsgs.push(msg);
+      mainAgent.status = 'running';
+    },
+  };
+  agents.set(mainAgent.id, mainAgent);
+
+  const subagents = {
+    async startActivation(spec) {
+      childCount += 1;
+      const cid = spec.childId || `sup-child-${childCount}`;
+      const promptText = spec.prompt?.[0]?.text || '';
+      childPrompts.push({ cid, model: spec.agentOptions || null, text: promptText });
+      const reply = nextReply(promptText);
+      const childMsgs = [
+        { role: 'user', content: [{ type: 'text', text: promptText }] },
+        { role: 'assistant', content: [{ type: 'text', text: reply }] },
+      ];
+      const childAgent = {
+        id: cid,
+        status: 'idle',
+        session: { id: cid, header: { origin: 'subagent', parentSession: mainAgent.id }, deriveMessages: () => childMsgs },
+      };
+      agents.set(cid, childAgent);
+      return {
+        childSessionId: cid,
+        result: Promise.resolve({
+          stopReason: 'completed',
+          output: [{ type: 'text', text: reply }],
+        }),
+      };
+    },
+    async sendMessage(_sender, targetId, content) {
+      const promptText = content?.[0]?.text || '';
+      childPrompts.push({ cid: targetId, model: null, text: promptText });
+      const reply = nextReply(promptText);
+      const child = agents.get(targetId);
+      const arr = child.session.deriveMessages();
+      arr.push(
+        { role: 'user', content: [{ type: 'text', text: promptText }] },
+        { role: 'assistant', content: [{ type: 'text', text: reply }] }
+      );
+      process.nextTick(() => {
+        for (const h of handlers.get('subagent/end') || []) {
+          h({ id: targetId, stopReason: 'completed', lastAssistantMessage: [{ type: 'text', text: reply }] });
+        }
+      });
+      return { ok: true };
+    },
+    interrupt() {},
+  };
+
+  const ctx = {
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') effects.push(dispose);
+      return dispose;
+    },
+    on(event, fn) {
+      if (!handlers.has(event)) handlers.set(event, new Set());
+      handlers.get(event).add(fn);
+      return () => handlers.get(event)?.delete(fn);
+    },
+    get(name) {
+      if (name === 'subagents') return subagents;
+      if (name === 'sessions') return { get: (id) => agents.get(id)?.session || null, list: () => [...agents.values()].map((a) => a.session) };
+      return null;
+    },
+    agents: { get: (id) => agents.get(id) || null, list: () => [...agents.values()] },
+    tools: {
+      register: () => () => {},
+      guard: (fn) => {
+        guardFn = fn;
+        return () => {};
+      },
+      view: () => ({ restrictableNames: ['read', 'write', 'pwsh', 'subagent'] }),
+    },
+    commands: { register: () => () => {} },
+    systemPrompt: { section: () => () => {} },
+    subagents,
+    webServer: {
+      register: (route) => {
+        routes.set(route.path, route);
+        return () => routes.delete(route.path);
+      },
+    },
+  };
+
+  apply(ctx, { homeDir: home, skipAgyProbe: true, disableAgyTools: true });
+
+  const callJson = async (body) => {
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), {
+      method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    let payload = '';
+    await routes.get('/api/dsh-cluster').handler(req, {
+      writeHead() {},
+      end(chunk) {
+        payload = String(chunk || '');
+      },
+    });
+    return JSON.parse(payload);
+  };
+
+  const callStream = (body) => {
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), {
+      method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
+    });
+    const events = [];
+    return new Promise((resolve) => {
+      routes.get('/api/dsh-cluster/supervisor-chat').handler(req, {
+        headersSent: false,
+        writeHead() {
+          this.headersSent = true;
+        },
+        write(chunk) {
+          for (const line of String(chunk).split('\n')) {
+            if (line.trim()) events.push(JSON.parse(line));
+          }
+        },
+        end() {
+          resolve(events);
+        },
+      });
+    });
+  };
+
+  // 1. Default tab mode is 'mcp' and works even when disableAgyTools=true
+  const initState = await callJson({ op: 'supervisorState', sessionId: mainAgent.id });
+  assert.equal(initState.ok, true);
+  assert.equal(initState.supervisor.activeTabMode, 'mcp');
+  assert.equal(initState.supervisor.mcpInfo.bridge.running, true);
+
+  // 2. Switch to built-in DSH model supervisor with provider/model and plan (read-only) mode
+  await callJson({
+    op: 'setSupervisorConfig',
+    sessionId: mainAgent.id,
+    patch: { activeTabMode: 'dsh', provider: 'workbuddy', model: 'cn:glm-5.3', reasoningEffort: 'high', mode: 'plan' },
+  });
+
+  // Round 1: built-in supervisor emits dsh-directive -> auto-dispatches to Main DSH session
+  nextReply = () => '先跑一轮基线评测。\n```dsh-directive\n执行基线验证集评测并汇报 mAP\n```';
+  const ev1 = await callStream({ op: 'send', sessionId: mainAgent.id, text: '帮我盯一下基线评测' });
+  const done1 = ev1.find((e) => e.type === 'done');
+  assert.ok(done1.childSessionId);
+  assert.equal(childPrompts[0].model.provider, 'workbuddy');
+  assert.equal(childPrompts[0].model.model, 'cn:glm-5.3');
+  assert.equal(followups.length, 1);
+
+  // Verify read-only plan mode blocks write/pwsh/subagent on the supervisor child, while allowing read
+  const supChildAgent = agents.get(done1.childSessionId);
+  assert.ok(guardFn({ agent: supChildAgent, name: 'write' }), 'plan mode must deny write');
+  assert.ok(guardFn({ agent: supChildAgent, name: 'pwsh' }), 'plan mode must deny pwsh');
+  assert.ok(guardFn({ agent: supChildAgent, name: 'subagent' }), 'supervisor child must deny subagent');
+  assert.equal(guardFn({ agent: supChildAgent, name: 'read' }), undefined, 'plan mode must allow read');
+
+  // 3. Main DSH completes turn -> triggers auto-feedback to built-in supervisor!
+  nextReply = () => '验收通过：mAP50=0.92 达标，无需继续派发。';
+  mainMsgs.push({ role: 'assistant', content: [{ type: 'text', text: '基线评测完成：mAP50=0.92。' }] });
+  mainAgent.status = 'idle';
+  for (const h of handlers.get('agent/status') || []) h({ agent: mainAgent, status: 'idle' });
+  await setImmediate();
+  await setImmediate();
+  await setImmediate();
+
+  const afterFb = await callJson({ op: 'supervisorState', sessionId: mainAgent.id });
+  assert.equal(afterFb.supervisor.messages.length, 4, 'initial turn + auto-feedback turn');
+  assert.match(afterFb.supervisor.messages[3].text, /验收通过/);
+
+  // 4. Compact creates handover card and clears childSessionId while preserving visible chat
+  const compacted = await callJson({ op: 'supervisorCompact', sessionId: mainAgent.id });
+  assert.equal(compacted.ok, true);
+  assert.equal(compacted.supervisor.compactCount, 1);
+  assert.equal(compacted.supervisor.childSessionId, '');
+  assert.equal(compacted.supervisor.hasPendingHandover, true);
+
+  // 5. Traceless rewind removes last user turn and resets childSessionId cleanly
+  const rw = await callJson({ op: 'supervisorRewind', sessionId: mainAgent.id, turns: 1 });
+  assert.equal(rw.ok, true);
+  assert.equal(rw.supervisor.childSessionId, '');
+  assert.equal(rw.supervisor.messages.length, 2, 'rewound back to after Turn 1');
 });
