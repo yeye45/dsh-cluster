@@ -734,3 +734,68 @@ test('dsh-watch, dsh_wait, and dsh_read_session recover cleanly when DSH trigger
   assert.match(waitResp2.result.content[0].text, /nextIndex=3/);
   assert.doesNotMatch(waitResp2.result.content[0].text, /\[摘要\] 阶段 1 完成/, 'relocated cursor must not leak pre-dispatch summary');
 });
+
+test('apply() disables DSH-side agy.exe probing and tools by default (fail-safe)', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-cluster-failsafe-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+
+  let probeCount = 0;
+  const fakeRunner = {
+    refreshCatalog: async () => {
+      probeCount += 1;
+      return { available: false, models: [] };
+    },
+    getCatalog: () => ({ available: false, models: [] }),
+    isRunning: () => false,
+    cancelAll: () => {},
+  };
+
+  const tools = [];
+  const commands = [];
+  const cleanups = [];
+  const ctx = {
+    effect(fn) {
+      const dispose = fn?.();
+      if (typeof dispose === 'function') cleanups.push(dispose);
+      return () => {};
+    },
+    on: () => () => {},
+    get: () => null,
+    agents: { get: () => null, list: () => [] },
+    subagents: {},
+    systemPrompt: { register: () => () => {} },
+    tools: {
+      register: (tool) => {
+        tools.push(tool.name);
+        return () => {};
+      },
+      guard: () => () => {},
+    },
+    commands: {
+      register: (cmd) => {
+        commands.push(cmd.name);
+        return () => {};
+      },
+    },
+    webServer: {
+      register: () => () => {},
+      get: () => () => {},
+      post: () => () => {},
+    },
+  };
+  t.after(() => {
+    for (const fn of cleanups) {
+      try {
+        fn();
+      } catch {}
+    }
+  });
+
+  // Call apply() with NO disableAgyTools / skipAgyProbe options
+  apply(ctx, { homeDir: home, agyRunner: fakeRunner });
+  await new Promise((r) => setTimeout(r, 50));
+
+  assert.equal(probeCount, 0, 'must never probe agy.exe by default');
+  assert.equal(tools.some((n) => n.startsWith('agy_')), false, 'must not register agy_* tools by default');
+  assert.equal(commands.includes('agy'), false, 'must not register /agy command by default');
+});

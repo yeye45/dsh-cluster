@@ -283,7 +283,7 @@ test('dsh-cluster integrates agy_ask standalone tools and harness=agy cluster ro
     },
   };
 
-  const { store, orchestrator, agyChat } = apply(ctx, { homeDir: home, dshHome: home, agyRunner });
+  const { store, orchestrator, agyChat } = apply(ctx, { homeDir: home, dshHome: home, agyRunner, disableAgyTools: false });
 
   const invoke = (agent, name, args) => registrations.get(name).tool.execute(args, { agent, name });
   const api = (body) => {
@@ -533,7 +533,7 @@ test('/agy slash command supports direct chat, dispatch to DSH/cluster, and pre-
     tools: { guard: (fn) => { toolGuard = fn; return () => {}; }, view: () => ({ restrictableNames: new Set() }), register: () => () => {} },
   };
 
-  const { store } = apply(ctx, { homeDir: home, dshHome: home, agyRunner, skipAgyProbe: true });
+  const { store } = apply(ctx, { homeDir: home, dshHome: home, agyRunner, skipAgyProbe: true, disableAgyTools: false });
   const runCmd = (name, rawInput, agent = rootAgent) =>
     commands.get(name).handler({ commandId: 'cmd-1', agent, rawInput, attachments: [], signal: new AbortController().signal });
   const runPreStep = async (agent, messages, step = 1) => {
@@ -814,7 +814,7 @@ test('AgyChatManager reuses warm stream-json process, streams text deltas over H
     tools: { guard: () => () => {}, view: () => ({ restrictableNames: new Set() }), register: () => () => {} },
   };
 
-  apply(ctx, { homeDir: home, dshHome: home, agyRunner, skipAgyProbe: true });
+  apply(ctx, { homeDir: home, dshHome: home, agyRunner, skipAgyProbe: true, disableAgyTools: false });
 
   const callJsonApi = (body) => {
     const req = Object.assign(Readable.from([JSON.stringify(body)]), {
@@ -1133,7 +1133,7 @@ test('supervisor mode compacts in place and preserves the workflow across manual
     tools: { guard: () => () => {}, view: () => ({ restrictableNames: new Set() }), register: () => () => {} },
   };
 
-  apply(ctx, { homeDir: home, dshHome: home, agyRunner, skipAgyProbe: true });
+  apply(ctx, { homeDir: home, dshHome: home, agyRunner, skipAgyProbe: true, disableAgyTools: false });
 
   const callJsonApi = async (body) => {
     const req = Object.assign(Readable.from([JSON.stringify(body)]), {
@@ -1393,7 +1393,7 @@ test('forked DSH sessions detect source AGY (parentSession and isSeeded fingerpr
     },
   };
 
-  apply(ctx, { homeDir: home, agyRunner: runner, skipAgyProbe: true });
+  apply(ctx, { homeDir: home, agyRunner: runner, skipAgyProbe: true, disableAgyTools: false });
 
   const callJsonApi = async (body) => {
     const req = Object.assign(Readable.from([JSON.stringify(body)]), {
@@ -1634,7 +1634,7 @@ test('Antigravity traceless rewind removes turns, restores draft, rolls back DSH
     },
   };
 
-  apply(ctx, { homeDir: home, agyRunner: runner, skipAgyProbe: true });
+  apply(ctx, { homeDir: home, agyRunner: runner, skipAgyProbe: true, disableAgyTools: false });
 
   const callJsonApi = async (body) => {
     const req = Object.assign(Readable.from([JSON.stringify(body)]), {
